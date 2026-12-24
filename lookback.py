@@ -288,6 +288,34 @@ def plot(results, nvd, path):
     plt.close(figure)
 
 
+def plot_severity(result, nvd, ransomware, entries, path):
+    """Bars per threshold, one panel for CVSS severity and one for ransomware use."""
+    groups = list(severity_groups(entries, nvd, ransomware).items())
+    figure, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+    width = 0.4
+    for axis, pair, title in zip(axes, (groups[:2], groups[2:]),
+                                 ("By CVSS score", "By known ransomware use")):
+        for offset, (name, group) in zip((-width / 2, width / 2), pair):
+            scored, caught = breakdown(result, group)
+            if not scored:
+                continue
+            axis.bar([i + offset for i in range(len(THRESHOLDS))],
+                     [c * 100 for c in caught], width,
+                     label=f"{name} ({scored} with a score)")
+        axis.set_xticks(range(len(THRESHOLDS)), [str(t) for t in THRESHOLDS])
+        axis.set_xlabel("EPSS threshold")
+        axis.set_title(title)
+        axis.grid(axis="y", alpha=0.3)
+        if axis.get_legend_handles_labels()[0]:
+            axis.legend(fontsize=8)
+    axes[0].set_ylabel("KEV entries caught (%)")
+    figure.suptitle(f"EPSS {result['lead_days']} days before the KEV addition, "
+                    "entries that had a score")
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
 def run(since, leads, cache, out, get=fetch):
     cache.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -301,7 +329,8 @@ def run(since, leads, cache, out, get=fetch):
     nvd = load_nvd([cve for cve, _ in entries], cache, get)
     (out / "results.md").write_text(report(results, nvd, entries, ransomware), encoding="utf-8")
     plot(results, nvd, out / "coverage.png")
-    print(f"Wrote {out / 'results.md'} and {out / 'coverage.png'}")
+    plot_severity(results[0], nvd, ransomware, entries, out / "severity.png")
+    print(f"Wrote results.md, coverage.png and severity.png to {out}")
 
 
 def main():

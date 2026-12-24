@@ -19,6 +19,7 @@ Results are cached in `cache/`, so a run that stops can be started again.
 Output: `out/results.md` and `out/coverage.png`. Entries with no EPSS score are
 split into CVEs not yet published on that day and published CVEs without a score.
 The curve in the plot covers only entries that had a score.
+`out/severity.png` compares CVSS and ransomware groups for the first lead time.
 
 Tests: `python -m unittest`
 
