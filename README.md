@@ -23,15 +23,34 @@ against what you run, and handle open matches first.
 - **CVSS >= 9.0 against EPSS at the same workload depends on how CVEs without a
   CVSS score are counted.** CVSS caught 40%, EPSS about 33% or 41%. Either way
   about 60% were missed.
-- **CVSS >= 7.0 caught 86%**, but flags between 25% and 55% of all CVEs.
+- **CVSS >= 7.0 beat EPSS at the same workload.** CVSS caught 86%, EPSS about
+  48% or 67%, depending on how CVEs without a CVSS score are counted. CVSS >= 7.0
+  flags 25% of all CVEs, or 55% of the rated ones.
+- **An earlier score is almost as good.** On the 534 entries that had a score at
+  both dates, EPSS >= 0.01 caught 59% 7 days before and 56% 30 days before.
+- **EPSS model versions behave very differently, and the data cannot say why.**
+  At thresholds that flag about 5% to 7% of all CVEs, v2022.01.01 caught 42% of
+  its entries, v2025.03.14 40%, v2023.03.01 26% and v2026.06.15 19%. Each entry
+  is scored with the model of its day, so model version and period go together.
 
-The last four points cover entries that had an EPSS score 7 days before. See
-the limitations below.
+The first four points cover entries that had an EPSS score 7 days before. The
+lead-time point covers the 534 entries that had a score at both dates, and the
+model point each version's own entries. See the limitations below.
 
 ![Coverage against workload](docs/coverage.png)
 
 *Left: KEV entries caught 7 days ahead against the share of all CVEs flagged.
 Right: how many entries had an EPSS score at all.*
+
+![The same entries at two lead times](docs/lead_times.png)
+
+*The 534 entries that had an EPSS score at both dates.*
+
+![Coverage by EPSS model version](docs/models.png)
+
+*7 days before, one curve per model version with at least 30 scored entries.
+Compare the curves at the same position on the horizontal axis, not at the same
+threshold.*
 
 ![Breakdown by severity](docs/severity.png)
 
@@ -71,8 +90,14 @@ Tests: `python -m unittest`
   were exposed, or even running, in any real environment.
 - A KEV addition can come long after exploitation started, so an early score
   may already reflect observed activity.
-- The EPSS model changed during the period, so scores from different dates
-  are not fully comparable.
+- Four EPSS model versions were in use during the period. The same threshold
+  flags a different share of CVEs under each (>= 0.01 flags 64% under v2022.01.01
+  and 17% under v2023.03.01), so thresholds are not comparable across dates, and
+  model version cannot be separated from time period. Each version has 114 to 237
+  scored entries, and its curve is shown without intervals.
+- EPSS estimates the chance of exploitation in the next 30 days, not the chance
+  that CISA lists a CVE. This study measures EPSS against a proxy for what it was
+  built to predict.
 - The severity tables use today's CVSS score and today's KEV ransomware flag.
   Severity is not the damage in a particular environment.
 - Publication dates come from NVD.
