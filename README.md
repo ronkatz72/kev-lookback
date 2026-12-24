@@ -7,6 +7,37 @@ For every KEV entry, the script reads the EPSS score published 7 and 30 days
 before the addition, and compares how many of those CVEs each threshold would
 have caught with how many of all CVEs it would have flagged.
 
+## Findings
+
+KEV entries added from June 2022, 1,130 in total, data as of 2026-12-24.
+
+**Watch KEV at least daily.** About 40% of the entries were added within a week
+of publication, and over half within a month. A monthly patch cycle is too slow
+for those, and no score can rank them far in advance. Check new KEV entries
+against what you run, and handle open matches first.
+
+- **A low EPSS score is not an all-clear.** Of the entries that had a score a
+  week before, only 52% were at 0.01 or higher.
+- **Critical CVEs were caught better.** At EPSS 0.1: 40% of those with CVSS 9.0
+  or higher, against 26% of the rest.
+- **No clear winner between CVSS >= 9.0 and EPSS at the same workload.** CVSS
+  caught 40%. EPSS caught about 33% or 41%, depending on whether CVEs without a
+  CVSS score are counted. Either way about 60% were missed.
+- **CVSS >= 7.0 caught 86%**, but flags between 25% and 55% of all CVEs.
+
+The last four points cover entries that had an EPSS score 7 days before. See
+the limitations below.
+
+![Coverage against workload](docs/coverage.png)
+
+![Breakdown by severity](docs/severity.png)
+
+### Acting on it
+
+[fix-first](https://github.com/ronkatz72/fix-first) ranks findings from security
+scanners by KEV and EPSS. Scheduled daily, its GitHub Action reads KEV again on
+every run and moves a finding your scanners report up the list once it is listed.
+
 ## Run
 
     python -m venv .venv
