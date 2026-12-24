@@ -16,7 +16,9 @@ have caught with how many of all CVEs it would have flagged.
 
 The first run downloads several hundred daily EPSS files and takes a while.
 Results are cached in `cache/`, so a run that stops can be started again.
-Output: `out/results.md` and `out/coverage.png`.
+Output: `out/results.md` and `out/coverage.png`. Entries with no EPSS score are
+split into CVEs not yet published on that day and published CVEs without a score.
+The curve in the plot covers only entries that had a score.
 
 Tests: `python -m unittest`
 
@@ -27,6 +29,7 @@ Tests: `python -m unittest`
   may already reflect observed activity.
 - The EPSS model changed during the period, so scores from different dates
   are not fully comparable.
+- Publication dates come from NVD.
 - CVSS values are today's NVD scores, not the ones known at the time, and are
   shown without a base rate across all CVEs.
 

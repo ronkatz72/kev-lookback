@@ -90,13 +90,15 @@ def snapshot(day, wanted, cache, get=fetch):
 
 def evaluate(entries, lead_days, cache, get=fetch):
     """Look up every KEV entry's score lead_days before it was added."""
+    cves_added = dict(entries)
     by_day = {}
     for cve, added in entries:
         by_day.setdefault(added - timedelta(days=lead_days), []).append(cve)
 
     hits = [0] * len(THRESHOLDS)
     flagged = [0.0] * len(THRESHOLDS)
-    scored = unscored = skipped = 0
+    scored = skipped = 0
+    unscored = []
     for number, (day, cves) in enumerate(sorted(by_day.items()), 1):
         print(f"\r  {lead_days} days before: file {number}/{len(by_day)}", end="", flush=True)
         data = snapshot(day, cves, cache, get)
@@ -106,7 +108,7 @@ def evaluate(entries, lead_days, cache, get=fetch):
         for cve in cves:
             score = data["scores"].get(cve)
             if score is None:
-                unscored += 1
+                unscored.append((cve, cves_added[cve]))
                 continue
             scored += 1
             for i, threshold in enumerate(THRESHOLDS):
@@ -115,13 +117,14 @@ def evaluate(entries, lead_days, cache, get=fetch):
             flagged[i] += len(cves) * data["above"][i] / data["total"]
     print()
 
-    total = scored + unscored
+    total = scored + len(unscored)
     if total == 0:
         raise SystemExit("No EPSS files found for the requested dates.")
     return {
         "lead_days": lead_days,
         "total": total,
-        "unscored": unscored,
+        "unscored": len(unscored),
+        "unscored_entries": unscored,
         "skipped": skipped,
         "rows": [
             {
@@ -146,33 +149,53 @@ def cvss_score(cve):
     return None
 
 
-def load_cvss(wanted, cache, get=fetch):
-    """CVSS scores from NVD, fetched again when the cache lacks a wanted CVE."""
-    path = cache / "cvss.json"
+def load_nvd(wanted, cache, get=fetch):
+    """CVSS score and publication date per CVE, fetched again when one is missing."""
+    path = cache / "nvd.json"
     if path.exists():
         saved = json.loads(path.read_text(encoding="utf-8"))
         if set(wanted) <= set(saved):
             return saved
-    scores, start = {}, 0
+    records, start = {}, 0
     while True:
         page = json.loads(get(NVD_URL.format(start=start)))
         for item in page["vulnerabilities"]:
-            scores[item["cve"]["id"]] = cvss_score(item["cve"])
+            cve = item["cve"]
+            records[cve["id"]] = {"cvss": cvss_score(cve),
+                                  "published": cve.get("published", "")[:10] or None}
         start += len(page["vulnerabilities"])
         if not page["vulnerabilities"] or start >= page["totalResults"]:
             break
         time.sleep(6)
-    write_json(path, scores)
-    return scores
+    write_json(path, records)
+    return records
 
 
-def report(results, cvss, entries):
+def explain_unscored(unscored, lead_days, nvd):
+    """Split entries with no score by whether the CVE was public on that day."""
+    counts = {"not_published": 0, "published": 0, "unknown": 0}
+    for cve, added in unscored:
+        published = nvd.get(cve, {}).get("published")
+        if published is None:
+            counts["unknown"] += 1
+        elif date.fromisoformat(published) > added - timedelta(days=lead_days):
+            counts["not_published"] += 1
+        else:
+            counts["published"] += 1
+    return counts
+
+
+def report(results, nvd, entries):
     lines = ["# Results", "", f"KEV entries analysed: {len(entries)}", ""]
     for result in results:
         lines += [
             f"## EPSS {result['lead_days']} days before the KEV addition", "",
             f"Entries with a file: {result['total']}. No score yet on that day: "
             f"{result['unscored']}. Skipped (file missing): {result['skipped']}.", "",
+            "Why there was no score: {not_published} not yet published on that day, "
+            "{published} published but not scored, {unknown} without a publication date."
+            .format(**explain_unscored(result["unscored_entries"], result["lead_days"], nvd)),
+            "",
             "| EPSS at least | Caught (scored only) | Caught (all) | All CVEs flagged |",
             "|---|---|---|---|",
         ]
@@ -182,7 +205,8 @@ def report(results, cvss, entries):
             for r in result["rows"]
         ]
         lines.append("")
-    known = [cvss[cve] for cve, _ in entries if cvss.get(cve) is not None]
+    known = [nvd[cve]["cvss"] for cve, _ in entries
+             if nvd.get(cve, {}).get("cvss") is not None]
     if known:
         lines += ["## CVSS of the same CVEs (today's score, not historical)", ""]
         lines += [f"- CVSS at least {t}: {sum(s >= t for s in known) / len(known):.1%}"
@@ -191,20 +215,39 @@ def report(results, cvss, entries):
     return "\n".join(lines) + "\n"
 
 
-def plot(results, path):
-    figure, axis = plt.subplots(figsize=(8, 5))
+def plot(results, nvd, path):
+    figure, (curve, bars) = plt.subplots(1, 2, figsize=(13, 5))
     for result in results:
         x = [r["flagged"] * 100 for r in result["rows"]]
-        y = [r["caught_of_all"] * 100 for r in result["rows"]]
-        axis.plot(x, y, marker="o", label=f"{result['lead_days']} days before")
+        y = [r["caught_of_scored"] * 100 for r in result["rows"]]
+        curve.plot(x, y, marker="o", label=f"{result['lead_days']} days before")
         for r, px, py in zip(result["rows"], x, y):
-            axis.annotate(str(r["threshold"]), (px, py), textcoords="offset points",
-                          xytext=(4, -10), fontsize=8)
-    axis.set_xlabel("All CVEs flagged (%)")
-    axis.set_ylabel("Future KEV entries caught (%)")
-    axis.set_title("EPSS before KEV: coverage against workload")
-    axis.grid(alpha=0.3)
-    axis.legend()
+            curve.annotate(str(r["threshold"]), (px, py), textcoords="offset points",
+                           xytext=(4, -10), fontsize=8)
+    curve.set_xlabel("All CVEs flagged (%)")
+    curve.set_ylabel("KEV entries caught (%)")
+    curve.set_title("Entries that had an EPSS score")
+    curve.grid(alpha=0.3)
+    curve.legend()
+
+    labels = [f"{r['lead_days']} days before" for r in results]
+    reasons = [explain_unscored(r["unscored_entries"], r["lead_days"], nvd) for r in results]
+    parts = [
+        ("Had a score", [r["total"] - r["unscored"] for r in results]),
+        ("Not yet published", [c["not_published"] for c in reasons]),
+        ("Published, no score", [c["published"] for c in reasons]),
+        ("No publication date", [c["unknown"] for c in reasons]),
+    ]
+    bottom = [0] * len(results)
+    for name, values in parts:
+        if any(values):
+            drawn = bars.bar(labels, values, bottom=bottom, label=name)
+            bars.bar_label(drawn, labels=[v or "" for v in values], label_type="center")
+            bottom = [low + value for low, value in zip(bottom, values)]
+    bars.set_ylabel("KEV entries")
+    bars.set_title("All KEV entries analysed")
+    bars.legend(loc="upper center", bbox_to_anchor=(0.5, -0.08), ncol=2)
+
     figure.tight_layout()
     figure.savefig(path, dpi=150)
     plt.close(figure)
@@ -218,9 +261,9 @@ def run(since, leads, cache, out, get=fetch):
                for v in catalog["vulnerabilities"]
                if date.fromisoformat(v["dateAdded"]) >= since]
     results = [evaluate(entries, lead, cache, get) for lead in leads]
-    cvss = load_cvss([cve for cve, _ in entries], cache, get)
-    (out / "results.md").write_text(report(results, cvss, entries), encoding="utf-8")
-    plot(results, out / "coverage.png")
+    nvd = load_nvd([cve for cve, _ in entries], cache, get)
+    (out / "results.md").write_text(report(results, nvd, entries), encoding="utf-8")
+    plot(results, nvd, out / "coverage.png")
     print(f"Wrote {out / 'results.md'} and {out / 'coverage.png'}")
 
 
