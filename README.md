@@ -34,8 +34,11 @@ Tests: `python -m unittest`
   Severity is not the damage in a particular environment.
 - Publication dates come from NVD.
 - CVSS values are today's NVD scores, not the ones known at the time.
-- The equal-workload table compares CVSS v3 severity across all CVEs in NVD with
-  EPSS interpolated between measured thresholds, so treat it as approximate.
+- Many CVEs in NVD have no v3 score, so the equal-workload table gives the CVSS
+  share both ways: among all CVEs and among rated ones only. A result that holds
+  only one way is not a conclusion.
+- EPSS in that table is interpolated on a straight line between measured
+  thresholds, which probably understates it slightly.
 
 ## Data
 

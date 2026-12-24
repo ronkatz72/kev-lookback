@@ -212,21 +212,27 @@ def breakdown(result, group):
 
 
 def cvss_base_rates(cache, get=fetch):
-    """Share of all CVEs in NVD with a CVSS v3 score of at least 9.0 and 7.0."""
+    """Share of CVEs at CVSS v3 >= 9.0 and >= 7.0, counted two ways.
+
+    "all CVEs" counts CVEs without a v3 score as not flagged, which favours CVSS.
+    "rated CVEs" leaves them out, as if they were distributed like the rated ones.
+    """
+    names = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
     path = cache / "cvss_base.json"
-    if path.exists():
-        counts = json.loads(path.read_text(encoding="utf-8"))
-    else:
+    counts = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not set(counts) >= {"ALL", *names}:
         counts = {}
-        for name in ("ALL", "CRITICAL", "HIGH"):
+        for name in ("ALL", *names):
             url = NVD_COUNT_URL
             if name != "ALL":
                 url += f"&cvssV3Severity={name}"
                 time.sleep(6)
             counts[name] = json.loads(get(url))["totalResults"]
         write_json(path, counts)
-    return {level: sum(counts[n] for n in names) / counts["ALL"]
-            for level, names in CVSS_LEVELS.items()}
+    bases = {"all CVEs": counts["ALL"], "rated CVEs": sum(counts[n] for n in names)}
+    return {(level, basis): sum(counts[n] for n in flagged) / total
+            for level, flagged in CVSS_LEVELS.items()
+            for basis, total in bases.items()}
 
 
 def epss_at_workload(rows, share):
@@ -244,10 +250,11 @@ def epss_at_workload(rows, share):
 def same_workload(result, nvd, rates):
     """CVSS and EPSS on the same entries (those with an EPSS score) at equal workload."""
     rows = []
-    for level, share in rates.items():
+    for (level, basis), share in rates.items():
         scores = [nvd.get(cve, {}).get("cvss") or 0 for cve in result["scores"]]
         rows.append({
             "level": level,
+            "basis": basis,
             "flagged": share,
             "cvss": sum(s >= level for s in scores) / len(scores) if scores else 0.0,
             "epss": epss_at_workload(result["rows"], share),
@@ -289,13 +296,14 @@ def report(results, nvd, entries, ransomware=frozenset(), rates=None):
         if rates:
             lines += [
                 "Same workload, entries that had an EPSS score:", "",
-                "| Flag | All CVEs flagged | CVSS catches | EPSS catches (interpolated) |",
-                "|---|---|---|---|",
+                "| Flag | Share counted among | Share flagged | CVSS catches "
+                "| EPSS catches (interpolated) |",
+                "|---|---|---|---|---|",
             ]
             for row in same_workload(result, nvd, rates):
                 epss = "outside measured thresholds" if row["epss"] is None else f"{row['epss']:.1%}"
-                lines.append(f"| As many as CVSS >= {row['level']} | {row['flagged']:.1%} "
-                             f"| {row['cvss']:.1%} | {epss} |")
+                lines.append(f"| As many as CVSS >= {row['level']} | {row['basis']} "
+                             f"| {row['flagged']:.1%} | {row['cvss']:.1%} | {epss} |")
             lines.append("")
     known = [nvd[cve]["cvss"] for cve, _ in entries
              if nvd.get(cve, {}).get("cvss") is not None]
@@ -316,12 +324,12 @@ def plot(results, nvd, path, rates=None):
         for r, px, py in zip(result["rows"], x, y):
             curve.annotate(str(r["threshold"]), (px, py), textcoords="offset points",
                            xytext=(4, -10), fontsize=8)
-    for level, marker in ((9.0, "*"), (7.0, "D")):
-        if rates:
-            row = next(r for r in same_workload(results[0], nvd, rates) if r["level"] == level)
-            curve.scatter(row["flagged"] * 100, row["cvss"] * 100, marker=marker, s=110,
-                          color="black", zorder=3,
-                          label=f"CVSS >= {level} ({results[0]['lead_days']} days set)")
+    markers = {9.0: "*", 7.0: "D"}
+    for row in same_workload(results[0], nvd, rates) if rates else []:
+        curve.scatter(row["flagged"] * 100, row["cvss"] * 100, marker=markers[row["level"]],
+                      s=110, edgecolors="black", zorder=3,
+                      facecolors="black" if row["basis"] == "all CVEs" else "none",
+                      label=f"CVSS >= {row['level']}, share of {row['basis']}")
     curve.set_xlabel("All CVEs flagged (%)")
     curve.set_ylabel("KEV entries caught (%)")
     curve.set_title("Entries that had an EPSS score")
