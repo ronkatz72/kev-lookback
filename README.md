@@ -59,7 +59,8 @@ split into CVEs not yet published on that day and published CVEs without a score
 The curve in the plot covers only entries that had a score.
 `out/severity.png` compares CVSS and ransomware groups for the first lead time.
 `out/lead_times.png` compares lead times on the entries that had a score at all
-of them.
+of them. `out/models.png` and a table in `out/results.md` give the numbers for each
+EPSS model version, read from the header of each daily file.
 
 Tests: `python -m unittest`
 
@@ -79,8 +80,11 @@ Tests: `python -m unittest`
 - Many CVEs in NVD have no v3 score, so the equal-workload table gives the CVSS
   share both ways: among all CVEs and among rated ones only. A result that holds
   only one way is not a conclusion.
+- CVSS in that table is counted on the same entries as the EPSS curve, those that
+  had a score 7 days before, and an entry without a v3 score counts as missed.
 - EPSS in that table is interpolated on a straight line between measured
-  thresholds, which probably understates it slightly.
+  thresholds, which probably understates it slightly. The thresholds go down to
+  0.0005 so that the curve reaches the workload of CVSS >= 7.0 among rated CVEs.
 
 ## Data
 
