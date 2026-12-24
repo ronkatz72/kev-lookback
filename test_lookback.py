@@ -79,6 +79,38 @@ class LookbackTest(unittest.TestCase):
         self.assertEqual({"not_published": 1, "published": 1, "unknown": 1},
                          lookback.explain_unscored(entries, 7, nvd))
 
+    def test_breakdown_splits_by_cvss_and_ransomware(self):
+        entries = [("CVE-1", date(2024, 1, 31)), ("CVE-2", date(2024, 1, 31)),
+                   ("CVE-3", date(2024, 1, 31))]
+        nvd = {"CVE-1": {"cvss": 9.8}, "CVE-2": {"cvss": 5.0}}
+        groups = lookback.severity_groups(entries, nvd, {"CVE-2"})
+        self.assertEqual({"CVE-1"}, groups["CVSS 9.0 or higher"])
+        self.assertEqual({"CVE-2"}, groups["CVSS below 9.0"])
+        self.assertEqual({"CVE-2"}, groups["Used by ransomware"])
+
+        scored, caught = lookback.breakdown({"scores": {"CVE-1": 0.8}},
+                                            groups["CVSS 9.0 or higher"])
+        self.assertEqual((1, 1.0), (scored, caught[-1]))
+        self.assertIsNone(lookback.breakdown({"scores": {}}, groups["CVSS below 9.0"])[1][0])
+
+    def test_cvss_base_rates_counts_both_ways(self):
+        counts = {"CRITICAL": 10, "HIGH": 30, "MEDIUM": 50, "LOW": 10}
+
+        def get(url):
+            name = url.partition("cvssV3Severity=")[2]
+            return json.dumps({"totalResults": counts.get(name, 200)}).encode()
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch("lookback.time.sleep"):
+            rates = lookback.cvss_base_rates(Path(folder), get)
+        self.assertEqual({(9.0, "all CVEs"): 0.05, (9.0, "rated CVEs"): 0.1,
+                          (7.0, "all CVEs"): 0.2, (7.0, "rated CVEs"): 0.4}, rates)
+
+    def test_epss_is_interpolated_only_inside_the_measured_range(self):
+        rows = [{"flagged": 0.1, "caught_of_scored": 0.4},
+                {"flagged": 0.3, "caught_of_scored": 0.6}]
+        self.assertAlmostEqual(0.5, lookback.epss_at_workload(rows, 0.2))
+        self.assertIsNone(lookback.epss_at_workload(rows, 0.5))
+
 
 if __name__ == "__main__":
     unittest.main()

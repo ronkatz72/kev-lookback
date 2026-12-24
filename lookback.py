@@ -21,6 +21,8 @@ KEV_URL = ("https://raw.githubusercontent.com/cisagov/kev-data/develop/"
            "known_exploited_vulnerabilities.json")
 EPSS_URL = "https://epss.empiricalsecurity.com/epss_scores-{day}.csv.gz"
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?hasKev&resultsPerPage=2000&startIndex={start}"
+NVD_COUNT_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?noRejected&resultsPerPage=1"
+CVSS_LEVELS = {9.0: ("CRITICAL",), 7.0: ("CRITICAL", "HIGH")}
 THRESHOLDS = [0.01, 0.05, 0.1, 0.3, 0.5, 0.7]
 
 
@@ -99,6 +101,7 @@ def evaluate(entries, lead_days, cache, get=fetch):
     flagged = [0.0] * len(THRESHOLDS)
     scored = skipped = 0
     unscored = []
+    found = {}
     for number, (day, cves) in enumerate(sorted(by_day.items()), 1):
         print(f"\r  {lead_days} days before: file {number}/{len(by_day)}", end="", flush=True)
         data = snapshot(day, cves, cache, get)
@@ -111,6 +114,7 @@ def evaluate(entries, lead_days, cache, get=fetch):
                 unscored.append((cve, cves_added[cve]))
                 continue
             scored += 1
+            found[cve] = score
             for i, threshold in enumerate(THRESHOLDS):
                 hits[i] += score >= threshold
         for i in range(len(THRESHOLDS)):
@@ -125,6 +129,7 @@ def evaluate(entries, lead_days, cache, get=fetch):
         "total": total,
         "unscored": len(unscored),
         "unscored_entries": unscored,
+        "scores": found,
         "skipped": skipped,
         "rows": [
             {
@@ -185,7 +190,79 @@ def explain_unscored(unscored, lead_days, nvd):
     return counts
 
 
-def report(results, nvd, entries):
+def severity_groups(entries, nvd, ransomware):
+    """Named sets of KEV CVEs, split by how bad exploitation is likely to be."""
+    ids = [cve for cve, _ in entries]
+    critical = {c for c in ids if (nvd.get(c, {}).get("cvss") or 0) >= 9.0}
+    rated = {c for c in ids if nvd.get(c, {}).get("cvss") is not None}
+    return {
+        "CVSS 9.0 or higher": critical,
+        "CVSS below 9.0": rated - critical,
+        "Used by ransomware": {c for c in ids if c in ransomware},
+        "Not known to be used by ransomware": {c for c in ids if c not in ransomware},
+    }
+
+
+def breakdown(result, group):
+    """How many entries of a group had a score, and what each threshold caught."""
+    scores = [score for cve, score in result["scores"].items() if cve in group]
+    caught = [sum(s >= t for s in scores) / len(scores) if scores else None
+              for t in THRESHOLDS]
+    return len(scores), caught
+
+
+def cvss_base_rates(cache, get=fetch):
+    """Share of CVEs at CVSS v3 >= 9.0 and >= 7.0, counted two ways.
+
+    "all CVEs" counts CVEs without a v3 score as not flagged, which favours CVSS.
+    "rated CVEs" leaves them out, as if they were distributed like the rated ones.
+    """
+    names = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+    path = cache / "cvss_base.json"
+    counts = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not set(counts) >= {"ALL", *names}:
+        counts = {}
+        for name in ("ALL", *names):
+            url = NVD_COUNT_URL
+            if name != "ALL":
+                url += f"&cvssV3Severity={name}"
+                time.sleep(6)
+            counts[name] = json.loads(get(url))["totalResults"]
+        write_json(path, counts)
+    bases = {"all CVEs": counts["ALL"], "rated CVEs": sum(counts[n] for n in names)}
+    return {(level, basis): sum(counts[n] for n in flagged) / total
+            for level, flagged in CVSS_LEVELS.items()
+            for basis, total in bases.items()}
+
+
+def epss_at_workload(rows, share):
+    """EPSS catch rate when flagging `share` of all CVEs, or None outside the data.
+
+    Interpolates on a straight line between the two nearest measured thresholds.
+    """
+    points = sorted((r["flagged"], r["caught_of_scored"]) for r in rows)
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x0 <= share <= x1:
+            return y0 if x1 == x0 else y0 + (y1 - y0) * (share - x0) / (x1 - x0)
+    return None
+
+
+def same_workload(result, nvd, rates):
+    """CVSS and EPSS on the same entries (those with an EPSS score) at equal workload."""
+    rows = []
+    for (level, basis), share in rates.items():
+        scores = [nvd.get(cve, {}).get("cvss") or 0 for cve in result["scores"]]
+        rows.append({
+            "level": level,
+            "basis": basis,
+            "flagged": share,
+            "cvss": sum(s >= level for s in scores) / len(scores) if scores else 0.0,
+            "epss": epss_at_workload(result["rows"], share),
+        })
+    return rows
+
+
+def report(results, nvd, entries, ransomware=frozenset(), rates=None):
     lines = ["# Results", "", f"KEV entries analysed: {len(entries)}", ""]
     for result in results:
         lines += [
@@ -205,6 +282,29 @@ def report(results, nvd, entries):
             for r in result["rows"]
         ]
         lines.append("")
+        lines += [
+            "Share caught among entries that had a score, by severity:", "",
+            "| Group | Entries | Had a score | "
+            + " | ".join(f">= {t}" for t in THRESHOLDS) + " |",
+            "|---" * (3 + len(THRESHOLDS)) + "|",
+        ]
+        for name, group in severity_groups(entries, nvd, ransomware).items():
+            scored, caught = breakdown(result, group)
+            cells = ["-" if c is None else f"{c:.1%}" for c in caught]
+            lines.append(f"| {name} | {len(group)} | {scored} | " + " | ".join(cells) + " |")
+        lines.append("")
+        if rates:
+            lines += [
+                "Same workload, entries that had an EPSS score:", "",
+                "| Flag | Share counted among | Share flagged | CVSS catches "
+                "| EPSS catches (interpolated) |",
+                "|---|---|---|---|---|",
+            ]
+            for row in same_workload(result, nvd, rates):
+                epss = "outside measured thresholds" if row["epss"] is None else f"{row['epss']:.1%}"
+                lines.append(f"| As many as CVSS >= {row['level']} | {row['basis']} "
+                             f"| {row['flagged']:.1%} | {row['cvss']:.1%} | {epss} |")
+            lines.append("")
     known = [nvd[cve]["cvss"] for cve, _ in entries
              if nvd.get(cve, {}).get("cvss") is not None]
     if known:
@@ -215,7 +315,7 @@ def report(results, nvd, entries):
     return "\n".join(lines) + "\n"
 
 
-def plot(results, nvd, path):
+def plot(results, nvd, path, rates=None):
     figure, (curve, bars) = plt.subplots(1, 2, figsize=(13, 5))
     for result in results:
         x = [r["flagged"] * 100 for r in result["rows"]]
@@ -224,6 +324,12 @@ def plot(results, nvd, path):
         for r, px, py in zip(result["rows"], x, y):
             curve.annotate(str(r["threshold"]), (px, py), textcoords="offset points",
                            xytext=(4, -10), fontsize=8)
+    markers = {9.0: "*", 7.0: "D"}
+    for row in same_workload(results[0], nvd, rates) if rates else []:
+        curve.scatter(row["flagged"] * 100, row["cvss"] * 100, marker=markers[row["level"]],
+                      s=110, edgecolors="black", zorder=3,
+                      facecolors="black" if row["basis"] == "all CVEs" else "none",
+                      label=f"CVSS >= {row['level']}, share of {row['basis']}")
     curve.set_xlabel("All CVEs flagged (%)")
     curve.set_ylabel("KEV entries caught (%)")
     curve.set_title("Entries that had an EPSS score")
@@ -253,6 +359,34 @@ def plot(results, nvd, path):
     plt.close(figure)
 
 
+def plot_severity(result, nvd, ransomware, entries, path):
+    """Bars per threshold, one panel for CVSS severity and one for ransomware use."""
+    groups = list(severity_groups(entries, nvd, ransomware).items())
+    figure, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+    width = 0.4
+    for axis, pair, title in zip(axes, (groups[:2], groups[2:]),
+                                 ("By CVSS score", "By known ransomware use")):
+        for offset, (name, group) in zip((-width / 2, width / 2), pair):
+            scored, caught = breakdown(result, group)
+            if not scored:
+                continue
+            axis.bar([i + offset for i in range(len(THRESHOLDS))],
+                     [c * 100 for c in caught], width,
+                     label=f"{name} ({scored} with a score)")
+        axis.set_xticks(range(len(THRESHOLDS)), [str(t) for t in THRESHOLDS])
+        axis.set_xlabel("EPSS threshold")
+        axis.set_title(title)
+        axis.grid(axis="y", alpha=0.3)
+        if axis.get_legend_handles_labels()[0]:
+            axis.legend(fontsize=8)
+    axes[0].set_ylabel("KEV entries caught (%)")
+    figure.suptitle(f"EPSS {result['lead_days']} days before the KEV addition, "
+                    "entries that had a score")
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
 def run(since, leads, cache, out, get=fetch):
     cache.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -260,11 +394,15 @@ def run(since, leads, cache, out, get=fetch):
     entries = [(v["cveID"], date.fromisoformat(v["dateAdded"]))
                for v in catalog["vulnerabilities"]
                if date.fromisoformat(v["dateAdded"]) >= since]
+    ransomware = {v["cveID"] for v in catalog["vulnerabilities"]
+                  if v.get("knownRansomwareCampaignUse") == "Known"}
     results = [evaluate(entries, lead, cache, get) for lead in leads]
     nvd = load_nvd([cve for cve, _ in entries], cache, get)
-    (out / "results.md").write_text(report(results, nvd, entries), encoding="utf-8")
-    plot(results, nvd, out / "coverage.png")
-    print(f"Wrote {out / 'results.md'} and {out / 'coverage.png'}")
+    rates = cvss_base_rates(cache, get)
+    (out / "results.md").write_text(report(results, nvd, entries, ransomware, rates), encoding="utf-8")
+    plot(results, nvd, out / "coverage.png", rates)
+    plot_severity(results[0], nvd, ransomware, entries, out / "severity.png")
+    print(f"Wrote results.md, coverage.png and severity.png to {out}")
 
 
 def main():
