@@ -9,8 +9,8 @@ from unittest import mock
 import lookback
 
 
-def epss_file(scores):
-    text = "#model_version:test,score_date:2024-01-01\ncve,epss,percentile\n"
+def epss_file(scores, model="test"):
+    text = f"#model_version:{model},score_date:2024-01-01\ncve,epss,percentile\n"
     text += "".join(f"{cve},{score},0.5\n" for cve, score in scores.items())
     return gzip.compress(text.encode())
 
@@ -122,6 +122,87 @@ class LookbackTest(unittest.TestCase):
         gap, low, high = lookback.difference(0.259, 108, 0.324, 558)
         self.assertLess(low, 0)
         self.assertGreater(high, 0)
+
+    def test_the_numbers_are_kept_for_each_model_version(self):
+        def get(url):
+            if url.endswith("2024-01-01.csv.gz"):
+                return epss_file({"CVE-1": 0.8, "CVE-X": 0.001}, "v1")
+            return epss_file({"CVE-2": 0.002, "CVE-Y": 0.9, "CVE-Z": 0.9, "CVE-W": 0.0001}, "v2")
+
+        entries = [("CVE-1", date(2024, 1, 31)), ("CVE-2", date(2024, 3, 1))]
+        with tempfile.TemporaryDirectory() as folder:
+            result = lookback.evaluate(entries, 30, Path(folder), get)
+
+        self.assertEqual(["v1", "v2"], list(result["models"]))
+        first, second = result["models"]["v1"], result["models"]["v2"]
+        self.assertEqual((1, 1), (first["scored"], second["scored"]))
+        by_threshold = {r["threshold"]: r for r in second["rows"]}
+        self.assertEqual(1.0, by_threshold[0.002]["caught_of_scored"])
+        self.assertEqual(0.0, by_threshold[0.005]["caught_of_scored"])
+        self.assertEqual(0.5, by_threshold[0.7]["flagged"])  # 2 of the 4 CVEs of that day
+        self.assertEqual(0.5, {r["threshold"]: r for r in first["rows"]}[0.7]["flagged"])
+        # The totals are still all entries together.
+        self.assertEqual(2, result["total"])
+
+    def test_a_cache_made_with_other_thresholds_is_read_again(self):
+        asked = []
+
+        def get(url):
+            asked.append(url)
+            return epss_file({"CVE-1": 0.8})
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            lookback.write_json(cache / "epss-2024-01-01.json", {
+                "model": "old", "thresholds": [0.01], "total": 1, "above": [1],
+                "asked": ["CVE-1"], "scores": {"CVE-1": 0.8}})
+            data = lookback.snapshot(date(2024, 1, 1), ["CVE-1"], cache, get)
+
+        self.assertEqual(1, len(asked))
+        self.assertEqual(lookback.THRESHOLDS, data["thresholds"])
+        self.assertEqual("test", data["model"])
+
+    def test_the_chart_thresholds_are_some_of_the_thresholds(self):
+        self.assertEqual(sorted(lookback.THRESHOLDS), lookback.THRESHOLDS)
+        self.assertTrue(set(lookback.CHART_THRESHOLDS) <= set(lookback.THRESHOLDS))
+        self.assertEqual(lookback.CHART_THRESHOLDS, lookback.chart_columns(lookback.THRESHOLDS))
+
+    def test_run_writes_the_report_and_every_chart(self):
+        added = [("CVE-1", date(2024, 1, 10)), ("CVE-2", date(2024, 1, 20)),
+                 ("CVE-3", date(2024, 3, 10)), ("CVE-4", date(2024, 3, 20)),
+                 ("CVE-5", date(2024, 3, 25))]
+        catalog = {"vulnerabilities": [
+            {"cveID": cve, "dateAdded": day.isoformat(),
+             **({"knownRansomwareCampaignUse": "Known"} if cve == "CVE-1" else {})}
+            for cve, day in added]}
+        nvd = {"totalResults": 5, "vulnerabilities": [
+            {"cve": {"id": cve, "published": "2023-01-01T00:00:00",
+                     "metrics": {"cvssMetricV31": [
+                         {"type": "Primary", "cvssData": {"baseScore": 9.8 if n % 2 else 5.0}}]}}}
+            for n, (cve, _) in enumerate(added, 1)]}
+
+        def get(url):
+            if url == lookback.KEV_URL:
+                return json.dumps(catalog).encode()
+            if "hasKev" in url:
+                return json.dumps(nvd).encode()
+            if "noRejected" in url:
+                return json.dumps({"totalResults": 25 if "cvssV3Severity" in url else 100}).encode()
+            model = "v2" if url < lookback.EPSS_URL.format(day="2024-02-01") else "v3"
+            return epss_file({cve: 0.2 * n for n, (cve, _) in enumerate(added, 1)}
+                             | {"OTHER-%d" % n: 0.0001 for n in range(20)}, model)
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch("lookback.time.sleep"):
+            out = Path(folder) / "out"
+            lookback.run(date(2022, 6, 1), [7, 30], Path(folder) / "cache", out, get)
+            written = sorted(p.name for p in out.iterdir())
+            results = (out / "results.md").read_text(encoding="utf-8")
+
+        self.assertEqual(["coverage.png", "lead_times.png", "models.png", "results.md",
+                          "severity.png"], written)
+        self.assertIn("By EPSS model version", results)
+        self.assertIn("| v2 |", results)
+        self.assertIn("| v3 |", results)
 
 
 if __name__ == "__main__":

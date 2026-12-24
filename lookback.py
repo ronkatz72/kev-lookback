@@ -24,7 +24,13 @@ EPSS_URL = "https://epss.empiricalsecurity.com/epss_scores-{day}.csv.gz"
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?hasKev&resultsPerPage=2000&startIndex={start}"
 NVD_COUNT_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0?noRejected&resultsPerPage=1"
 CVSS_LEVELS = {9.0: ("CRITICAL",), 7.0: ("CRITICAL", "HIGH")}
-THRESHOLDS = [0.01, 0.05, 0.1, 0.3, 0.5, 0.7]
+# The low thresholds are there to compare with CVSS >= 7.0, which flags up to 55% of the
+# CVEs that have a CVSS score. EPSS at 0.01 flags about 30%, so without them the curve stops
+# before the workload CVSS is measured at. The bar charts show the higher ones only.
+THRESHOLDS = [0.0005, 0.001, 0.002, 0.005, 0.01, 0.05, 0.1, 0.3, 0.5, 0.7]
+CHART_THRESHOLDS = [0.01, 0.05, 0.1, 0.3, 0.5, 0.7]
+# A model with fewer scored entries than this gets a row in the table but no curve.
+MIN_MODEL_ENTRIES = 30
 
 
 def fetch(url, attempts=4):
@@ -91,6 +97,19 @@ def snapshot(day, wanted, cache, get=fetch):
     return saved
 
 
+def rows_of(hits, flagged, scored, total):
+    """Per threshold: share of KEV entries caught, and share of all CVEs flagged."""
+    return [
+        {
+            "threshold": t,
+            "caught_of_scored": hits[i] / scored if scored else 0.0,
+            "caught_of_all": hits[i] / total if total else 0.0,
+            "flagged": flagged[i] / total if total else 0.0,
+        }
+        for i, t in enumerate(THRESHOLDS)
+    ]
+
+
 def evaluate(entries, lead_days, cache, get=fetch):
     """Look up every KEV entry's score lead_days before it was added."""
     cves_added = dict(entries)
@@ -103,23 +122,34 @@ def evaluate(entries, lead_days, cache, get=fetch):
     scored = skipped = 0
     unscored = []
     found = {}
+    # The scores of one day come from one model. The model changed during the period, so the
+    # same numbers are kept per model as well, to see whether the totals hide a difference.
+    models = {}
     for number, (day, cves) in enumerate(sorted(by_day.items()), 1):
         print(f"\r  {lead_days} days before: file {number}/{len(by_day)}", end="", flush=True)
         data = snapshot(day, cves, cache, get)
         if data is None:
             skipped += len(cves)
             continue
+        model = models.setdefault(data.get("model", "unknown"), {
+            "hits": [0] * len(THRESHOLDS), "flagged": [0.0] * len(THRESHOLDS),
+            "scored": 0, "total": 0})
+        model["total"] += len(cves)
         for cve in cves:
             score = data["scores"].get(cve)
             if score is None:
                 unscored.append((cve, cves_added[cve]))
                 continue
             scored += 1
+            model["scored"] += 1
             found[cve] = score
             for i, threshold in enumerate(THRESHOLDS):
                 hits[i] += score >= threshold
+                model["hits"][i] += score >= threshold
         for i in range(len(THRESHOLDS)):
-            flagged[i] += len(cves) * data["above"][i] / data["total"]
+            share = len(cves) * data["above"][i] / data["total"]
+            flagged[i] += share
+            model["flagged"][i] += share
     print()
 
     total = scored + len(unscored)
@@ -132,15 +162,12 @@ def evaluate(entries, lead_days, cache, get=fetch):
         "unscored_entries": unscored,
         "scores": found,
         "skipped": skipped,
-        "rows": [
-            {
-                "threshold": t,
-                "caught_of_scored": hits[i] / scored if scored else 0.0,
-                "caught_of_all": hits[i] / total,
-                "flagged": flagged[i] / total,
-            }
-            for i, t in enumerate(THRESHOLDS)
-        ],
+        "rows": rows_of(hits, flagged, scored, total),
+        "models": {
+            name: {"total": m["total"], "scored": m["scored"],
+                   "rows": rows_of(m["hits"], m["flagged"], m["scored"], m["total"])}
+            for name, m in sorted(models.items())
+        },
     }
 
 
@@ -300,6 +327,24 @@ def plot_lead_times(results, path):
     plt.close(figure)
 
 
+def model_table(result):
+    """Markdown lines: what each EPSS model version caught, and how many CVEs it flagged."""
+    lines = [
+        "By EPSS model version (from the file's header). Each cell is the share of KEV "
+        "entries caught, then in brackets the share of all CVEs flagged:", "",
+        "| Model | Entries | Had a score | "
+        + " | ".join(f">= {t}" for t in CHART_THRESHOLDS) + " |",
+        "|---" * (3 + len(CHART_THRESHOLDS)) + "|",
+    ]
+    for name, model in result["models"].items():
+        cells = [f"{caught['caught_of_scored']:.1%} ({caught['flagged']:.1%})"
+                 for caught in chart_columns(model["rows"])] if model["scored"] else \
+            ["-"] * len(CHART_THRESHOLDS)
+        lines.append(f"| {name} | {model['total']} | {model['scored']} | " + " | ".join(cells) + " |")
+    lines.append("")
+    return lines
+
+
 def report(results, nvd, entries, ransomware=frozenset(), rates=None):
     lines = ["# Results", "", f"KEV entries analysed: {len(entries)}", ""]
     for result in results:
@@ -349,6 +394,7 @@ def report(results, nvd, entries, ransomware=frozenset(), rates=None):
                 cells.append(f"{gap:+.0f} ({low:+.0f} to {high:+.0f})")
             lines.append(f"| {name} minus {other_name[0].lower() if other_name.startswith('Not') else other_name[0]}{other_name[1:]} | " + " | ".join(cells) + " |")
         lines.append("")
+        lines += model_table(result)
         if rates:
             lines += [
                 "Same workload, entries that had an EPSS score:", "",
@@ -427,6 +473,31 @@ def plot(results, nvd, path, rates=None):
     plt.close(figure)
 
 
+def plot_models(result, path):
+    """One curve per EPSS model version, for the models with enough scored entries."""
+    figure, axis = plt.subplots(figsize=(8, 5))
+    for name, model in result["models"].items():
+        if model["scored"] < MIN_MODEL_ENTRIES:
+            continue
+        axis.plot([r["flagged"] * 100 for r in model["rows"]],
+                  [r["caught_of_scored"] * 100 for r in model["rows"]],
+                  marker="o", label=f"{name} ({model['scored']} entries)")
+    axis.set_xlabel("All CVEs flagged (%)")
+    axis.set_ylabel("KEV entries caught (%)")
+    axis.set_title(f"By EPSS model version, {result['lead_days']} days before")
+    axis.grid(alpha=0.3)
+    if axis.get_legend_handles_labels()[0]:
+        axis.legend()
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
+def chart_columns(values):
+    """The values at CHART_THRESHOLDS, from a list that has one per threshold."""
+    return [values[THRESHOLDS.index(t)] for t in CHART_THRESHOLDS]
+
+
 def plot_severity(result, nvd, ransomware, entries, path):
     """Bars per threshold, one panel for CVSS severity and one for ransomware use."""
     groups = list(severity_groups(entries, nvd, ransomware).items())
@@ -438,13 +509,14 @@ def plot_severity(result, nvd, ransomware, entries, path):
             scored, caught = breakdown(result, group)
             if not scored:
                 continue
+            caught = chart_columns(caught)
             bounds = [wilson(c, scored) for c in caught]
             errors = [[max(0.0, 100 * (c - low)) for c, (low, _) in zip(caught, bounds)],
                       [max(0.0, 100 * (high - c)) for c, (_, high) in zip(caught, bounds)]]
-            axis.bar([i + offset for i in range(len(THRESHOLDS))],
+            axis.bar([i + offset for i in range(len(CHART_THRESHOLDS))],
                      [c * 100 for c in caught], width, yerr=errors, capsize=3,
                      label=f"{name} ({scored} with a score)")
-        axis.set_xticks(range(len(THRESHOLDS)), [str(t) for t in THRESHOLDS])
+        axis.set_xticks(range(len(CHART_THRESHOLDS)), [str(t) for t in CHART_THRESHOLDS])
         axis.set_xlabel("EPSS threshold")
         axis.set_title(title)
         axis.grid(axis="y", alpha=0.3)
@@ -474,6 +546,7 @@ def run(since, leads, cache, out, get=fetch):
     plot(results, nvd, out / "coverage.png", rates)
     plot_severity(results[0], nvd, ransomware, entries, out / "severity.png")
     plot_lead_times(results, out / "lead_times.png")
+    plot_models(results[0], out / "models.png")
     print(f"Wrote results.md and the charts to {out}")
 
 
