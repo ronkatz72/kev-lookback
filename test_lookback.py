@@ -93,6 +93,23 @@ class LookbackTest(unittest.TestCase):
         self.assertEqual((1, 1.0), (scored, caught[-1]))
         self.assertIsNone(lookback.breakdown({"scores": {}}, groups["CVSS below 9.0"])[1][0])
 
+    def test_cvss_base_rates_counts_high_and_critical(self):
+        counts = {"CRITICAL": 10, "HIGH": 30}
+
+        def get(url):
+            name = url.partition("cvssV3Severity=")[2]
+            return json.dumps({"totalResults": counts.get(name, 200)}).encode()
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch("lookback.time.sleep"):
+            rates = lookback.cvss_base_rates(Path(folder), get)
+        self.assertEqual({9.0: 0.05, 7.0: 0.2}, rates)
+
+    def test_epss_is_interpolated_only_inside_the_measured_range(self):
+        rows = [{"flagged": 0.1, "caught_of_scored": 0.4},
+                {"flagged": 0.3, "caught_of_scored": 0.6}]
+        self.assertAlmostEqual(0.5, lookback.epss_at_workload(rows, 0.2))
+        self.assertIsNone(lookback.epss_at_workload(rows, 0.5))
+
 
 if __name__ == "__main__":
     unittest.main()

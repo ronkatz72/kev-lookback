@@ -33,8 +33,9 @@ Tests: `python -m unittest`
 - The severity tables use today's CVSS score and today's KEV ransomware flag.
   Severity is not the damage in a particular environment.
 - Publication dates come from NVD.
-- CVSS values are today's NVD scores, not the ones known at the time, and are
-  shown without a base rate across all CVEs.
+- CVSS values are today's NVD scores, not the ones known at the time.
+- The equal-workload table compares CVSS v3 severity across all CVEs in NVD with
+  EPSS interpolated between measured thresholds, so treat it as approximate.
 
 ## Data
 
