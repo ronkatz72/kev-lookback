@@ -5,6 +5,7 @@ import csv
 import gzip
 import io
 import json
+import math
 import os
 import time
 import urllib.error
@@ -262,6 +263,43 @@ def same_workload(result, nvd, rates):
     return rows
 
 
+def wilson(share, n, z=1.96):
+    """95% confidence interval of a share measured on n entries."""
+    centre = (share + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(share * (1 - share) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def difference(first, n_first, second, n_second, z=1.96):
+    """Gap between two shares with its 95% interval (normal approximation)."""
+    half = z * math.sqrt(first * (1 - first) / n_first + second * (1 - second) / n_second)
+    return first - second, first - second - half, first - second + half
+
+
+def common_scored(results):
+    """The CVEs that had a score at every lead time, so lead times compare fairly."""
+    return set.intersection(*(set(r["scores"]) for r in results))
+
+
+def plot_lead_times(results, path):
+    common = common_scored(results)
+    figure, axis = plt.subplots(figsize=(8, 5))
+    for result in results:
+        scored, caught = breakdown(result, common)
+        if scored:
+            axis.plot([r["flagged"] * 100 for r in result["rows"]], [c * 100 for c in caught],
+                      marker="o", label=f"{result['lead_days']} days before")
+    axis.set_xlabel("All CVEs flagged (%)")
+    axis.set_ylabel("KEV entries caught (%)")
+    axis.set_title(f"The same {len(common)} entries at each lead time")
+    axis.grid(alpha=0.3)
+    if axis.get_legend_handles_labels()[0]:
+        axis.legend()
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
 def report(results, nvd, entries, ransomware=frozenset(), rates=None):
     lines = ["# Results", "", f"KEV entries analysed: {len(entries)}", ""]
     for result in results:
@@ -293,6 +331,24 @@ def report(results, nvd, entries, ransomware=frozenset(), rates=None):
             cells = ["-" if c is None else f"{c:.1%}" for c in caught]
             lines.append(f"| {name} | {len(group)} | {scored} | " + " | ".join(cells) + " |")
         lines.append("")
+        groups = list(severity_groups(entries, nvd, ransomware).items())
+        lines += [
+            "Gap between the two groups in percentage points, with a 95% interval. "
+            "An interval that includes 0 is not a clear difference.", "",
+            "| Comparison | " + " | ".join(f">= {t}" for t in THRESHOLDS) + " |",
+            "|---" * (1 + len(THRESHOLDS)) + "|",
+        ]
+        for (name, group), (other_name, other) in (groups[:2], groups[2:]):
+            n, caught = breakdown(result, group)
+            m, other_caught = breakdown(result, other)
+            if not n or not m:
+                continue
+            cells = []
+            for a, b in zip(caught, other_caught):
+                gap, low, high = (100 * v for v in difference(a, n, b, m))
+                cells.append(f"{gap:+.0f} ({low:+.0f} to {high:+.0f})")
+            lines.append(f"| {name} minus {other_name[0].lower() if other_name.startswith('Not') else other_name[0]}{other_name[1:]} | " + " | ".join(cells) + " |")
+        lines.append("")
         if rates:
             lines += [
                 "Same workload, entries that had an EPSS score:", "",
@@ -305,6 +361,18 @@ def report(results, nvd, entries, ransomware=frozenset(), rates=None):
                 lines.append(f"| As many as CVSS >= {row['level']} | {row['basis']} "
                              f"| {row['flagged']:.1%} | {row['cvss']:.1%} | {epss} |")
             lines.append("")
+    if len(results) > 1:
+        common = common_scored(results)
+        lines += [
+            f"## The same {len(common)} entries at each lead time", "",
+            "| Days before | " + " | ".join(f">= {t}" for t in THRESHOLDS) + " |",
+            "|---" * (1 + len(THRESHOLDS)) + "|",
+        ]
+        for result in results:
+            _, caught = breakdown(result, common)
+            cells = ["-" if c is None else f"{c:.1%}" for c in caught]
+            lines.append(f"| {result['lead_days']} | " + " | ".join(cells) + " |")
+        lines.append("")
     known = [nvd[cve]["cvss"] for cve, _ in entries
              if nvd.get(cve, {}).get("cvss") is not None]
     if known:
@@ -317,7 +385,7 @@ def report(results, nvd, entries, ransomware=frozenset(), rates=None):
 
 def plot(results, nvd, path, rates=None):
     figure, (curve, bars) = plt.subplots(1, 2, figsize=(13, 5))
-    for result in results:
+    for result in results[:1]:
         x = [r["flagged"] * 100 for r in result["rows"]]
         y = [r["caught_of_scored"] * 100 for r in result["rows"]]
         curve.plot(x, y, marker="o", label=f"{result['lead_days']} days before")
@@ -332,7 +400,7 @@ def plot(results, nvd, path, rates=None):
                       label=f"CVSS >= {row['level']}, share of {row['basis']}")
     curve.set_xlabel("All CVEs flagged (%)")
     curve.set_ylabel("KEV entries caught (%)")
-    curve.set_title("Entries that had an EPSS score")
+    curve.set_title(f"Entries with an EPSS score {results[0]['lead_days']} days before")
     curve.grid(alpha=0.3)
     curve.legend()
 
@@ -370,8 +438,11 @@ def plot_severity(result, nvd, ransomware, entries, path):
             scored, caught = breakdown(result, group)
             if not scored:
                 continue
+            bounds = [wilson(c, scored) for c in caught]
+            errors = [[max(0.0, 100 * (c - low)) for c, (low, _) in zip(caught, bounds)],
+                      [max(0.0, 100 * (high - c)) for c, (_, high) in zip(caught, bounds)]]
             axis.bar([i + offset for i in range(len(THRESHOLDS))],
-                     [c * 100 for c in caught], width,
+                     [c * 100 for c in caught], width, yerr=errors, capsize=3,
                      label=f"{name} ({scored} with a score)")
         axis.set_xticks(range(len(THRESHOLDS)), [str(t) for t in THRESHOLDS])
         axis.set_xlabel("EPSS threshold")
@@ -381,7 +452,7 @@ def plot_severity(result, nvd, ransomware, entries, path):
             axis.legend(fontsize=8)
     axes[0].set_ylabel("KEV entries caught (%)")
     figure.suptitle(f"EPSS {result['lead_days']} days before the KEV addition, "
-                    "entries that had a score")
+                    "entries that had a score (lines: 95% interval)")
     figure.tight_layout()
     figure.savefig(path, dpi=150)
     plt.close(figure)
@@ -402,7 +473,8 @@ def run(since, leads, cache, out, get=fetch):
     (out / "results.md").write_text(report(results, nvd, entries, ransomware, rates), encoding="utf-8")
     plot(results, nvd, out / "coverage.png", rates)
     plot_severity(results[0], nvd, ransomware, entries, out / "severity.png")
-    print(f"Wrote results.md, coverage.png and severity.png to {out}")
+    plot_lead_times(results, out / "lead_times.png")
+    print(f"Wrote results.md and the charts to {out}")
 
 
 def main():
