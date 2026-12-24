@@ -99,6 +99,7 @@ def evaluate(entries, lead_days, cache, get=fetch):
     flagged = [0.0] * len(THRESHOLDS)
     scored = skipped = 0
     unscored = []
+    found = {}
     for number, (day, cves) in enumerate(sorted(by_day.items()), 1):
         print(f"\r  {lead_days} days before: file {number}/{len(by_day)}", end="", flush=True)
         data = snapshot(day, cves, cache, get)
@@ -111,6 +112,7 @@ def evaluate(entries, lead_days, cache, get=fetch):
                 unscored.append((cve, cves_added[cve]))
                 continue
             scored += 1
+            found[cve] = score
             for i, threshold in enumerate(THRESHOLDS):
                 hits[i] += score >= threshold
         for i in range(len(THRESHOLDS)):
@@ -125,6 +127,7 @@ def evaluate(entries, lead_days, cache, get=fetch):
         "total": total,
         "unscored": len(unscored),
         "unscored_entries": unscored,
+        "scores": found,
         "skipped": skipped,
         "rows": [
             {
@@ -185,7 +188,28 @@ def explain_unscored(unscored, lead_days, nvd):
     return counts
 
 
-def report(results, nvd, entries):
+def severity_groups(entries, nvd, ransomware):
+    """Named sets of KEV CVEs, split by how bad exploitation is likely to be."""
+    ids = [cve for cve, _ in entries]
+    critical = {c for c in ids if (nvd.get(c, {}).get("cvss") or 0) >= 9.0}
+    rated = {c for c in ids if nvd.get(c, {}).get("cvss") is not None}
+    return {
+        "CVSS 9.0 or higher": critical,
+        "CVSS below 9.0": rated - critical,
+        "Used by ransomware": {c for c in ids if c in ransomware},
+        "Not known to be used by ransomware": {c for c in ids if c not in ransomware},
+    }
+
+
+def breakdown(result, group):
+    """How many entries of a group had a score, and what each threshold caught."""
+    scores = [score for cve, score in result["scores"].items() if cve in group]
+    caught = [sum(s >= t for s in scores) / len(scores) if scores else None
+              for t in THRESHOLDS]
+    return len(scores), caught
+
+
+def report(results, nvd, entries, ransomware=frozenset()):
     lines = ["# Results", "", f"KEV entries analysed: {len(entries)}", ""]
     for result in results:
         lines += [
@@ -204,6 +228,17 @@ def report(results, nvd, entries):
             f"| {r['flagged']:.1%} |"
             for r in result["rows"]
         ]
+        lines.append("")
+        lines += [
+            "Share caught among entries that had a score, by severity:", "",
+            "| Group | Entries | Had a score | "
+            + " | ".join(f">= {t}" for t in THRESHOLDS) + " |",
+            "|---" * (3 + len(THRESHOLDS)) + "|",
+        ]
+        for name, group in severity_groups(entries, nvd, ransomware).items():
+            scored, caught = breakdown(result, group)
+            cells = ["-" if c is None else f"{c:.1%}" for c in caught]
+            lines.append(f"| {name} | {len(group)} | {scored} | " + " | ".join(cells) + " |")
         lines.append("")
     known = [nvd[cve]["cvss"] for cve, _ in entries
              if nvd.get(cve, {}).get("cvss") is not None]
@@ -260,9 +295,11 @@ def run(since, leads, cache, out, get=fetch):
     entries = [(v["cveID"], date.fromisoformat(v["dateAdded"]))
                for v in catalog["vulnerabilities"]
                if date.fromisoformat(v["dateAdded"]) >= since]
+    ransomware = {v["cveID"] for v in catalog["vulnerabilities"]
+                  if v.get("knownRansomwareCampaignUse") == "Known"}
     results = [evaluate(entries, lead, cache, get) for lead in leads]
     nvd = load_nvd([cve for cve, _ in entries], cache, get)
-    (out / "results.md").write_text(report(results, nvd, entries), encoding="utf-8")
+    (out / "results.md").write_text(report(results, nvd, entries, ransomware), encoding="utf-8")
     plot(results, nvd, out / "coverage.png")
     print(f"Wrote {out / 'results.md'} and {out / 'coverage.png'}")
 

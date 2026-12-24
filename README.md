@@ -29,6 +29,8 @@ Tests: `python -m unittest`
   may already reflect observed activity.
 - The EPSS model changed during the period, so scores from different dates
   are not fully comparable.
+- The severity tables use today's CVSS score and today's KEV ransomware flag.
+  Severity is not the damage in a particular environment.
 - Publication dates come from NVD.
 - CVSS values are today's NVD scores, not the ones known at the time, and are
   shown without a base rate across all CVEs.

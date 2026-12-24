@@ -79,6 +79,20 @@ class LookbackTest(unittest.TestCase):
         self.assertEqual({"not_published": 1, "published": 1, "unknown": 1},
                          lookback.explain_unscored(entries, 7, nvd))
 
+    def test_breakdown_splits_by_cvss_and_ransomware(self):
+        entries = [("CVE-1", date(2024, 1, 31)), ("CVE-2", date(2024, 1, 31)),
+                   ("CVE-3", date(2024, 1, 31))]
+        nvd = {"CVE-1": {"cvss": 9.8}, "CVE-2": {"cvss": 5.0}}
+        groups = lookback.severity_groups(entries, nvd, {"CVE-2"})
+        self.assertEqual({"CVE-1"}, groups["CVSS 9.0 or higher"])
+        self.assertEqual({"CVE-2"}, groups["CVSS below 9.0"])
+        self.assertEqual({"CVE-2"}, groups["Used by ransomware"])
+
+        scored, caught = lookback.breakdown({"scores": {"CVE-1": 0.8}},
+                                            groups["CVSS 9.0 or higher"])
+        self.assertEqual((1, 1.0), (scored, caught[-1]))
+        self.assertIsNone(lookback.breakdown({"scores": {}}, groups["CVSS below 9.0"])[1][0])
+
 
 if __name__ == "__main__":
     unittest.main()
