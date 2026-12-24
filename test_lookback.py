@@ -56,11 +56,11 @@ class LookbackTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             cache = Path(folder)
-            lookback.load_cvss(["CVE-1"], cache, get)
-            lookback.load_cvss(["CVE-1"], cache, get)
+            lookback.load_nvd(["CVE-1"], cache, get)
+            lookback.load_nvd(["CVE-1"], cache, get)
             self.assertEqual(1, len(calls))
             known.append("CVE-2")
-            self.assertIn("CVE-2", lookback.load_cvss(["CVE-1", "CVE-2"], cache, get))
+            self.assertIn("CVE-2", lookback.load_nvd(["CVE-1", "CVE-2"], cache, get))
             self.assertEqual(2, len(calls))
 
     def test_interrupted_write_keeps_the_old_file(self):
@@ -71,6 +71,13 @@ class LookbackTest(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     lookback.write_json(path, {"new": 2})
             self.assertEqual({"old": 1}, json.loads(path.read_text(encoding="utf-8")))
+
+    def test_unscored_entries_are_split_by_publication_date(self):
+        added = date(2024, 1, 31)
+        nvd = {"CVE-1": {"published": "2024-01-30"}, "CVE-2": {"published": "2023-05-01"}}
+        entries = [("CVE-1", added), ("CVE-2", added), ("CVE-3", added)]
+        self.assertEqual({"not_published": 1, "published": 1, "unknown": 1},
+                         lookback.explain_unscored(entries, 7, nvd))
 
 
 if __name__ == "__main__":
