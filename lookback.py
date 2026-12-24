@@ -5,6 +5,7 @@ import csv
 import gzip
 import io
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -39,6 +40,13 @@ def fetch(url, attempts=4):
             if attempt == attempts:
                 raise
         time.sleep(6 * attempt)
+
+
+def write_json(path, data):
+    """Write through a temporary file, so an interrupted run leaves no partial JSON."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def parse_epss(raw):
@@ -76,7 +84,7 @@ def snapshot(day, wanted, cache, get=fetch):
         "asked": sorted(wanted),
         "scores": {cve: scores[cve] for cve in wanted if cve in scores},
     }
-    path.write_text(json.dumps(saved), encoding="utf-8")
+    write_json(path, saved)
     return saved
 
 
@@ -138,10 +146,13 @@ def cvss_score(cve):
     return None
 
 
-def load_cvss(cache, get=fetch):
+def load_cvss(wanted, cache, get=fetch):
+    """CVSS scores from NVD, fetched again when the cache lacks a wanted CVE."""
     path = cache / "cvss.json"
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if set(wanted) <= set(saved):
+            return saved
     scores, start = {}, 0
     while True:
         page = json.loads(get(NVD_URL.format(start=start)))
@@ -151,7 +162,7 @@ def load_cvss(cache, get=fetch):
         if not page["vulnerabilities"] or start >= page["totalResults"]:
             break
         time.sleep(6)
-    path.write_text(json.dumps(scores), encoding="utf-8")
+    write_json(path, scores)
     return scores
 
 
@@ -207,7 +218,7 @@ def run(since, leads, cache, out, get=fetch):
                for v in catalog["vulnerabilities"]
                if date.fromisoformat(v["dateAdded"]) >= since]
     results = [evaluate(entries, lead, cache, get) for lead in leads]
-    cvss = load_cvss(cache, get)
+    cvss = load_cvss([cve for cve, _ in entries], cache, get)
     (out / "results.md").write_text(report(results, cvss, entries), encoding="utf-8")
     plot(results, out / "coverage.png")
     print(f"Wrote {out / 'results.md'} and {out / 'coverage.png'}")

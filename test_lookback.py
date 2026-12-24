@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 import lookback
 
@@ -44,6 +45,32 @@ class LookbackTest(unittest.TestCase):
         ]}}
         self.assertEqual(9.8, lookback.cvss_score(cve))
         self.assertIsNone(lookback.cvss_score({}))
+
+    def test_cvss_is_fetched_again_only_for_new_cves(self):
+        known, calls = ["CVE-1"], []
+
+        def get(url):
+            calls.append(url)
+            items = [{"cve": {"id": cve}} for cve in known]
+            return json.dumps({"totalResults": len(items), "vulnerabilities": items}).encode()
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            lookback.load_cvss(["CVE-1"], cache, get)
+            lookback.load_cvss(["CVE-1"], cache, get)
+            self.assertEqual(1, len(calls))
+            known.append("CVE-2")
+            self.assertIn("CVE-2", lookback.load_cvss(["CVE-1", "CVE-2"], cache, get))
+            self.assertEqual(2, len(calls))
+
+    def test_interrupted_write_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "data.json"
+            lookback.write_json(path, {"old": 1})
+            with mock.patch("lookback.os.replace", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    lookback.write_json(path, {"new": 2})
+            self.assertEqual({"old": 1}, json.loads(path.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":
