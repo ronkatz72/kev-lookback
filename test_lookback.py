@@ -111,6 +111,18 @@ class LookbackTest(unittest.TestCase):
         self.assertAlmostEqual(0.5, lookback.epss_at_workload(rows, 0.2))
         self.assertIsNone(lookback.epss_at_workload(rows, 0.5))
 
+    def test_lead_times_compare_only_shared_entries(self):
+        results = [{"scores": {"CVE-1": 0.2, "CVE-2": 0.3}}, {"scores": {"CVE-2": 0.1}}]
+        self.assertEqual({"CVE-2"}, lookback.common_scored(results))
+
+    def test_intervals(self):
+        low, high = lookback.wilson(0.5, 100)
+        self.assertAlmostEqual(0.404, low, places=3)
+        self.assertAlmostEqual(0.596, high, places=3)
+        gap, low, high = lookback.difference(0.259, 108, 0.324, 558)
+        self.assertLess(low, 0)
+        self.assertGreater(high, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,13 +30,14 @@ the limitations below.
 
 ![Coverage against workload](docs/coverage.png)
 
-*Left: KEV entries caught against the share of all CVEs flagged. Right: how many
-entries had an EPSS score at all.*
+*Left: KEV entries caught 7 days ahead against the share of all CVEs flagged.
+Right: how many entries had an EPSS score at all.*
 
 ![Breakdown by severity](docs/severity.png)
 
-*7 days before the KEV addition: critical CVEs were caught more often,
-ransomware-linked ones less often (a small group).*
+*7 days before the KEV addition, with 95% intervals. Critical CVEs were caught
+more often. Ransomware-linked ones were caught less often, but the group is small
+and the gap is clear only at the higher thresholds.*
 
 ### Acting on it
 
@@ -57,6 +58,8 @@ Output: `out/results.md` and `out/coverage.png`. Entries with no EPSS score are
 split into CVEs not yet published on that day and published CVEs without a score.
 The curve in the plot covers only entries that had a score.
 `out/severity.png` compares CVSS and ransomware groups for the first lead time.
+`out/lead_times.png` compares lead times on the entries that had a score at all
+of them.
 
 Tests: `python -m unittest`
 
