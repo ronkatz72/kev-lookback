@@ -585,6 +585,37 @@ def plot_age(result, nvd, entries, path):
     plt.close(figure)
 
 
+def share_within_a_month(groups):
+    """Share of the entries with a publication date that were added within 30 days of it."""
+    known = sum(len(group) for group in groups.values())
+    recent = [name for name, limit in AGE_BUCKETS if limit is not None and limit <= 30]
+    return sum(len(groups[name]) for name in recent) / known if known else 0.0
+
+
+def plot_age_share(entries, nvd, path):
+    """Only the ages, with no EPSS in it, so the chart can stand alone in another README."""
+    groups, _ = age_groups(entries, nvd)
+    names = [name for name, _ in AGE_BUCKETS]
+    known = sum(len(group) for group in groups.values())
+    shares = [len(groups[name]) / known * 100 if known else 0.0 for name in names]
+    colours = ["tab:orange" if limit is not None and limit <= 30 else "tab:blue"
+               for _, limit in AGE_BUCKETS]
+    figure, axis = plt.subplots(figsize=(7, 4.5))
+    drawn = axis.bar(range(len(names)), shares, color=colours)
+    axis.bar_label(drawn, labels=[f"{share:.0f}%" for share in shares])
+    axis.set_xticks(range(len(names)), names, fontsize=9)
+    axis.set_ylabel("KEV entries (%)")
+    axis.set_title("How old a CVE was when CISA added it to KEV")
+    axis.set_ylim(0, max(shares, default=0) * 1.15 or 1)
+    axis.text(0.98, 0.95, f"{share_within_a_month(groups):.0%} within a month of publication\n"
+                          f"{known:,} KEV entries", transform=axis.transAxes,
+              ha="right", va="top")
+    axis.grid(axis="y", alpha=0.3)
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
 def chart_columns(values):
     """The values at CHART_THRESHOLDS, from a list that has one per threshold."""
     return [values[THRESHOLDS.index(t)] for t in CHART_THRESHOLDS]
@@ -640,6 +671,7 @@ def run(since, leads, cache, out, get=fetch):
     plot_lead_times(results, out / "lead_times.png")
     plot_models(results[0], out / "models.png")
     plot_age(results[0], nvd, entries, out / "age.png")
+    plot_age_share(entries, nvd, out / "age_share.png")
     print(f"Wrote results.md and the charts to {out}")
 
 

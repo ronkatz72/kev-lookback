@@ -187,6 +187,14 @@ class LookbackTest(unittest.TestCase):
         }, groups)
         self.assertEqual(1, unknown)
 
+    def test_the_share_added_within_a_month_counts_the_two_youngest_groups(self):
+        groups = {"up to 7 days": {"A", "B"}, "8 to 30 days": {"C"},
+                  "31 days to 1 year": {"D", "E", "F"}, "1 to 3 years": set(),
+                  "over 3 years": {"G", "H", "I", "J"}}
+
+        self.assertEqual(0.3, lookback.share_within_a_month(groups))
+        self.assertEqual(0.0, lookback.share_within_a_month({name: set() for name in groups}))
+
     def test_the_age_table_gives_each_age_its_own_catch_rate(self):
         added = date(2024, 6, 1)
         ages = {"CVE-A": 3, "CVE-B": 5, "CVE-C": 2000}
@@ -242,8 +250,8 @@ class LookbackTest(unittest.TestCase):
             written = sorted(p.name for p in out.iterdir())
             results = (out / "results.md").read_text(encoding="utf-8")
 
-        self.assertEqual(["age.png", "coverage.png", "lead_times.png", "models.png",
-                          "results.md", "severity.png"], written)
+        self.assertEqual(["age.png", "age_share.png", "coverage.png", "lead_times.png",
+                          "models.png", "results.md", "severity.png"], written)
         self.assertIn("Age of the CVE on the day it was added", results)
         self.assertEqual(3, chance.call_count, "each of the three curve charts has the line")
         self.assertIn("By EPSS model version", results)
