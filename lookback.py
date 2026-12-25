@@ -308,6 +308,12 @@ def common_scored(results):
     return set.intersection(*(set(r["scores"]) for r in results))
 
 
+def draw_chance_line(axis):
+    """What flagging CVEs at random would catch: the share flagged equals the share caught."""
+    axis.plot([0, 100], [0, 100], linestyle="--", color="gray", linewidth=1,
+              label="Flagging at random", zorder=1)
+
+
 def plot_lead_times(results, path):
     common = common_scored(results)
     figure, axis = plt.subplots(figsize=(8, 5))
@@ -320,6 +326,7 @@ def plot_lead_times(results, path):
     axis.set_ylabel("KEV entries caught (%)")
     axis.set_title(f"The same {len(common)} entries at each lead time")
     axis.grid(alpha=0.3)
+    draw_chance_line(axis)
     if axis.get_legend_handles_labels()[0]:
         axis.legend()
     figure.tight_layout()
@@ -448,6 +455,7 @@ def plot(results, nvd, path, rates=None):
     curve.set_ylabel("KEV entries caught (%)")
     curve.set_title(f"Entries with an EPSS score {results[0]['lead_days']} days before")
     curve.grid(alpha=0.3)
+    draw_chance_line(curve)
     curve.legend()
 
     labels = [f"{r['lead_days']} days before" for r in results]
@@ -486,6 +494,7 @@ def plot_models(result, path):
     axis.set_ylabel("KEV entries caught (%)")
     axis.set_title(f"By EPSS model version, {result['lead_days']} days before")
     axis.grid(alpha=0.3)
+    draw_chance_line(axis)
     if axis.get_legend_handles_labels()[0]:
         axis.legend()
     figure.tight_layout()

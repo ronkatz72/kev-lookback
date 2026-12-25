@@ -7,6 +7,13 @@ For every KEV entry, the script reads the EPSS score published 7 and 30 days
 before the addition, and compares how many of those CVEs each threshold would
 have caught with how many of all CVEs it would have flagged.
 
+**In short.** EPSS ranks far better than chance: at 0.1 it flagged 6% of CVEs and
+caught 31% of the entries that had a score a week before. But at every threshold
+that flags under 30% of CVEs it missed about half or more of them, and 41% of all
+entries had no score yet. CVSS >= 7.0 caught more (86%), only by flagging a
+quarter of all CVEs. Watching KEV itself is the advice that holds however you
+count.
+
 ## Findings
 
 KEV entries added from June 2022, 1,130 in total, data as of 2026-12-24.
@@ -40,7 +47,8 @@ model point each version's own entries. See the limitations below.
 ![Coverage against workload](docs/coverage.png)
 
 *Left: KEV entries caught 7 days ahead against the share of all CVEs flagged.
-Right: how many entries had an EPSS score at all.*
+The dashed line is what flagging CVEs at random would catch. Right: how many
+entries had an EPSS score at all.*
 
 ![The same entries at two lead times](docs/lead_times.png)
 

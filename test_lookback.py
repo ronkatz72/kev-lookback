@@ -167,6 +167,14 @@ class LookbackTest(unittest.TestCase):
         self.assertTrue(set(lookback.CHART_THRESHOLDS) <= set(lookback.THRESHOLDS))
         self.assertEqual(lookback.CHART_THRESHOLDS, lookback.chart_columns(lookback.THRESHOLDS))
 
+    def test_the_chance_line_catches_as_much_as_it_flags(self):
+        figure, axis = lookback.plt.subplots()
+        lookback.draw_chance_line(axis)
+        line = axis.lines[0]
+        self.assertEqual([[0, 0], [100, 100]], line.get_xydata().tolist())
+        self.assertEqual("Flagging at random", line.get_label())
+        lookback.plt.close(figure)
+
     def test_run_writes_the_report_and_every_chart(self):
         added = [("CVE-1", date(2024, 1, 10)), ("CVE-2", date(2024, 1, 20)),
                  ("CVE-3", date(2024, 3, 10)), ("CVE-4", date(2024, 3, 20)),
@@ -192,7 +200,8 @@ class LookbackTest(unittest.TestCase):
             return epss_file({cve: 0.2 * n for n, (cve, _) in enumerate(added, 1)}
                              | {"OTHER-%d" % n: 0.0001 for n in range(20)}, model)
 
-        with tempfile.TemporaryDirectory() as folder, mock.patch("lookback.time.sleep"):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("lookback.time.sleep"), \
+                mock.patch("lookback.draw_chance_line", wraps=lookback.draw_chance_line) as chance:
             out = Path(folder) / "out"
             lookback.run(date(2022, 6, 1), [7, 30], Path(folder) / "cache", out, get)
             written = sorted(p.name for p in out.iterdir())
@@ -200,6 +209,7 @@ class LookbackTest(unittest.TestCase):
 
         self.assertEqual(["coverage.png", "lead_times.png", "models.png", "results.md",
                           "severity.png"], written)
+        self.assertEqual(3, chance.call_count, "each of the three curve charts has the line")
         self.assertIn("By EPSS model version", results)
         self.assertIn("| v2 |", results)
         self.assertIn("| v3 |", results)
