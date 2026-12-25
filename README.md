@@ -7,14 +7,22 @@ For every KEV entry, the script reads the EPSS score published 7 and 30 days
 before the addition, and compares how many of those CVEs each threshold would
 have caught with how many of all CVEs it would have flagged.
 
+**In short.** EPSS ranks far better than chance: at 0.1 it flagged 6% of CVEs and
+caught 31% of the entries that had a score a week before. It did best on old CVEs
+(56% of those older than three years had 0.1 or higher) and worst on recent ones:
+of the 596 entries added within a month of publication, about 2% had 0.1 or
+higher a week before. CVSS >= 7.0 caught more (86%), only by flagging a quarter
+of all CVEs. Watching KEV itself is the advice that holds however you count.
+
 ## Findings
 
 KEV entries added from June 2022, 1,130 in total, data as of 2026-12-24.
 
 **Watch KEV at least daily.** About 40% of the entries were added within a week
-of publication, and over half within a month. A monthly patch cycle is too slow
-for those, and no score can rank them far in advance. Check new KEV entries
-against what you run, and handle open matches first.
+of publication, and over half within a month. EPSS flagged almost none of them in
+advance: about 2% of the 596 entries added within a month of publication had a
+score of 0.1 or higher a week before. A monthly patch cycle is too slow for them.
+Check new KEV entries against what you run, and handle open matches first.
 
 - **A low EPSS score is not an all-clear.** Of the entries that had a score a
   week before, only 52% were at 0.01 or higher.
@@ -26,6 +34,11 @@ against what you run, and handle open matches first.
 - **CVSS >= 7.0 beat EPSS at the same workload.** CVSS caught 86%, EPSS about
   48% or 67%, depending on how CVEs without a CVSS score are counted. CVSS >= 7.0
   flags 25% of all CVEs, or 55% of the rated ones.
+- **EPSS did best on old CVEs and worst on recent ones.** A quarter of the
+  entries (288) were more than a year old on the day they were added. Of those
+  older than three years, 56% had 0.1 or higher a week before, and 84% had 0.01
+  or higher. Of the entries added 8 to 30 days after publication, 10% and 24%.
+  Of those added within a week, 3 of 466 had a score at all.
 - **An earlier score is almost as good.** On the 534 entries that had a score at
   both dates, EPSS >= 0.01 caught 59% 7 days before and 56% 30 days before.
 - **EPSS model versions behave very differently, and the data cannot say why.**
@@ -33,14 +46,17 @@ against what you run, and handle open matches first.
   its entries, v2025.03.14 40%, v2023.03.01 26% and v2026.06.15 19%. Each entry
   is scored with the model of its day, so model version and period go together.
 
-The first four points cover entries that had an EPSS score 7 days before. The
-lead-time point covers the 534 entries that had a score at both dates, and the
-model point each version's own entries. See the limitations below.
+The first four points cover entries that had an EPSS score 7 days before. The age
+point covers every entry, split by the age of the CVE when it was added, and uses
+the score of 7 days before. The lead-time point covers the 534 entries that had a
+score at both dates, and the model point each version's own entries. See the
+limitations below.
 
 ![Coverage against workload](docs/coverage.png)
 
 *Left: KEV entries caught 7 days ahead against the share of all CVEs flagged.
-Right: how many entries had an EPSS score at all.*
+The dashed line is what flagging CVEs at random would catch. Right: how many
+entries had an EPSS score at all.*
 
 ![The same entries at two lead times](docs/lead_times.png)
 
@@ -51,6 +67,13 @@ Right: how many entries had an EPSS score at all.*
 *7 days before, one curve per model version with at least 30 scored entries.
 Compare the curves at the same position on the horizontal axis, not at the same
 threshold.*
+
+![Age of the CVE when it was added to KEV](docs/age.png)
+
+*Left: how old the CVEs were on the day they were added, with the number of
+entries. Right: the share caught at EPSS >= 0.1, 7 days before, with 95%
+intervals. The first group had only 3 entries with a score, so its bar says
+almost nothing.*
 
 ![Breakdown by severity](docs/severity.png)
 
@@ -63,6 +86,12 @@ and the gap is clear only at the higher thresholds.*
 [fix-first](https://github.com/ronkatz72/fix-first) ranks findings from security
 scanners by KEV and EPSS. Scheduled daily, its GitHub Action reads KEV again on
 every run and moves a finding your scanners report up the list once it is listed.
+
+The age split suggests that the two signals fit together. For CVEs added within
+weeks of publication, the KEV listing is the first sign there is, and EPSS has
+almost none. For CVEs that have been public for years, EPSS ranked best, but
+about 16% of those added were still under 0.01 a week before, and the listing is
+what would raise them.
 
 ## Run
 
@@ -79,7 +108,9 @@ The curve in the plot covers only entries that had a score.
 `out/severity.png` compares CVSS and ransomware groups for the first lead time.
 `out/lead_times.png` compares lead times on the entries that had a score at all
 of them. `out/models.png` and a table in `out/results.md` give the numbers for each
-EPSS model version, read from the header of each daily file.
+EPSS model version, read from the header of each daily file. `out/age.png` and a
+table in `out/results.md` show how old each CVE was on the day it was added to
+KEV, and how often EPSS caught each age group.
 
 Tests: `python -m unittest`
 
@@ -95,6 +126,9 @@ Tests: `python -m unittest`
   and 17% under v2023.03.01), so thresholds are not comparable across dates, and
   model version cannot be separated from time period. Each version has 114 to 237
   scored entries, and its curve is shown without intervals.
+- The age of the entries also differs between periods, and EPSS catches old CVEs
+  better, so part of the difference between model versions may be a difference in
+  age. This has not been tested.
 - EPSS estimates the chance of exploitation in the next 30 days, not the chance
   that CISA lists a CVE. This study measures EPSS against a proxy for what it was
   built to predict.

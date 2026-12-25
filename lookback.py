@@ -31,6 +31,10 @@ THRESHOLDS = [0.0005, 0.001, 0.002, 0.005, 0.01, 0.05, 0.1, 0.3, 0.5, 0.7]
 CHART_THRESHOLDS = [0.01, 0.05, 0.1, 0.3, 0.5, 0.7]
 # A model with fewer scored entries than this gets a row in the table but no curve.
 MIN_MODEL_ENTRIES = 30
+# How old the CVE was on the day it was added to KEV. A limit of None has no upper bound.
+AGE_BUCKETS = [("up to 7 days", 7), ("8 to 30 days", 30), ("31 days to 1 year", 365),
+               ("1 to 3 years", 3 * 365), ("over 3 years", None)]
+AGE_THRESHOLDS = (0.01, 0.1)
 
 
 def fetch(url, attempts=4):
@@ -308,6 +312,12 @@ def common_scored(results):
     return set.intersection(*(set(r["scores"]) for r in results))
 
 
+def draw_chance_line(axis):
+    """What flagging CVEs at random would catch: the share flagged equals the share caught."""
+    axis.plot([0, 100], [0, 100], linestyle="--", color="gray", linewidth=1,
+              label="Flagging at random", zorder=1)
+
+
 def plot_lead_times(results, path):
     common = common_scored(results)
     figure, axis = plt.subplots(figsize=(8, 5))
@@ -320,6 +330,7 @@ def plot_lead_times(results, path):
     axis.set_ylabel("KEV entries caught (%)")
     axis.set_title(f"The same {len(common)} entries at each lead time")
     axis.grid(alpha=0.3)
+    draw_chance_line(axis)
     if axis.get_legend_handles_labels()[0]:
         axis.legend()
     figure.tight_layout()
@@ -341,6 +352,49 @@ def model_table(result):
                  for caught in chart_columns(model["rows"])] if model["scored"] else \
             ["-"] * len(CHART_THRESHOLDS)
         lines.append(f"| {name} | {model['total']} | {model['scored']} | " + " | ".join(cells) + " |")
+    lines.append("")
+    return lines
+
+
+def age_groups(entries, nvd):
+    """KEV CVEs by age on the day they were added, and how many have no publication date.
+
+    A CVE added before its NVD publication date counts as the youngest group.
+    """
+    groups = {name: set() for name, _ in AGE_BUCKETS}
+    unknown = 0
+    for cve, added in entries:
+        published = nvd.get(cve, {}).get("published")
+        if published is None:
+            unknown += 1
+            continue
+        age = (added - date.fromisoformat(published)).days
+        name = next(name for name, limit in AGE_BUCKETS if limit is None or age <= limit)
+        groups[name].add(cve)
+    return groups, unknown
+
+
+def age_table(result, nvd, entries):
+    """Markdown lines: how old the CVEs were when added, and how often EPSS caught each age."""
+    groups, unknown = age_groups(entries, nvd)
+    known = sum(len(group) for group in groups.values())
+    columns = [THRESHOLDS.index(t) for t in AGE_THRESHOLDS]
+    lines = [
+        "Age of the CVE on the day it was added to KEV, from its NVD publication date. "
+        "The last columns are the share of the entries that had a score caught at each "
+        "threshold:", "",
+        "| Age | Entries | Share of entries | Had a score | "
+        + " | ".join(f"EPSS >= {t}" for t in AGE_THRESHOLDS) + " |",
+        "|---" * (4 + len(AGE_THRESHOLDS)) + "|",
+    ]
+    for name, group in groups.items():
+        scored, caught = breakdown(result, group)
+        cells = ["-" if caught[i] is None else f"{caught[i]:.1%}" for i in columns]
+        share = len(group) / known if known else 0.0
+        lines.append(f"| {name} | {len(group)} | {share:.1%} | {scored} | " + " | ".join(cells) + " |")
+    if unknown:
+        lines.append("")
+        lines.append(f"Entries with no publication date, left out: {unknown}.")
     lines.append("")
     return lines
 
@@ -395,6 +449,7 @@ def report(results, nvd, entries, ransomware=frozenset(), rates=None):
             lines.append(f"| {name} minus {other_name[0].lower() if other_name.startswith('Not') else other_name[0]}{other_name[1:]} | " + " | ".join(cells) + " |")
         lines.append("")
         lines += model_table(result)
+        lines += age_table(result, nvd, entries)
         if rates:
             lines += [
                 "Same workload, entries that had an EPSS score:", "",
@@ -448,6 +503,7 @@ def plot(results, nvd, path, rates=None):
     curve.set_ylabel("KEV entries caught (%)")
     curve.set_title(f"Entries with an EPSS score {results[0]['lead_days']} days before")
     curve.grid(alpha=0.3)
+    draw_chance_line(curve)
     curve.legend()
 
     labels = [f"{r['lead_days']} days before" for r in results]
@@ -486,8 +542,44 @@ def plot_models(result, path):
     axis.set_ylabel("KEV entries caught (%)")
     axis.set_title(f"By EPSS model version, {result['lead_days']} days before")
     axis.grid(alpha=0.3)
+    draw_chance_line(axis)
     if axis.get_legend_handles_labels()[0]:
         axis.legend()
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+
+
+def plot_age(result, nvd, entries, path):
+    """Left: how old the CVEs were when added to KEV. Right: how often EPSS caught each age."""
+    groups, _ = age_groups(entries, nvd)
+    names = [name for name, _ in AGE_BUCKETS]
+    known = sum(len(group) for group in groups.values())
+    column = THRESHOLDS.index(AGE_THRESHOLDS[-1])
+    figure, (share_axis, caught_axis) = plt.subplots(1, 2, figsize=(13, 5))
+
+    shares = [len(groups[name]) / known * 100 if known else 0.0 for name in names]
+    drawn = share_axis.bar(range(len(names)), shares)
+    share_axis.bar_label(drawn, labels=[str(len(groups[name])) for name in names])
+    share_axis.set_ylabel("KEV entries (%)")
+    share_axis.set_title("Age of the CVE on the day it was added to KEV")
+
+    heights, errors, labels = [], [[], []], []
+    for name in names:
+        scored, caught = breakdown(result, groups[name])
+        share = caught[column] if scored else 0.0
+        low, high = wilson(share, scored) if scored else (0.0, 0.0)
+        heights.append(share * 100)
+        errors[0].append(max(0.0, 100 * (share - low)))
+        errors[1].append(max(0.0, 100 * (high - share)))
+        labels.append(f"{name}\n({scored} with a score)")
+    caught_axis.bar(range(len(names)), heights, yerr=errors, capsize=3, color="tab:orange")
+    caught_axis.set_ylabel("KEV entries caught (%)")
+    caught_axis.set_title(f"EPSS >= {AGE_THRESHOLDS[-1]}, {result['lead_days']} days before "
+                          "(lines: 95% interval)")
+    for axis in (share_axis, caught_axis):
+        axis.set_xticks(range(len(names)), names if axis is share_axis else labels, fontsize=8)
+        axis.grid(axis="y", alpha=0.3)
     figure.tight_layout()
     figure.savefig(path, dpi=150)
     plt.close(figure)
@@ -547,6 +639,7 @@ def run(since, leads, cache, out, get=fetch):
     plot_severity(results[0], nvd, ransomware, entries, out / "severity.png")
     plot_lead_times(results, out / "lead_times.png")
     plot_models(results[0], out / "models.png")
+    plot_age(results[0], nvd, entries, out / "age.png")
     print(f"Wrote results.md and the charts to {out}")
 
 
