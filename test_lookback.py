@@ -2,7 +2,7 @@ import gzip
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -167,6 +167,41 @@ class LookbackTest(unittest.TestCase):
         self.assertTrue(set(lookback.CHART_THRESHOLDS) <= set(lookback.THRESHOLDS))
         self.assertEqual(lookback.CHART_THRESHOLDS, lookback.chart_columns(lookback.THRESHOLDS))
 
+    def test_age_groups_split_exactly_at_the_edges_of_each_bucket(self):
+        added = date(2024, 6, 1)
+        ages = {"CVE-0": 0, "CVE-7": 7, "CVE-8": 8, "CVE-30": 30, "CVE-31": 31,
+                "CVE-365": 365, "CVE-366": 366, "CVE-1095": 1095, "CVE-1096": 1096,
+                "CVE-BEFORE": -5}
+        nvd = {cve: {"published": (added - timedelta(days=age)).isoformat()}
+               for cve, age in ages.items()}
+        entries = [(cve, added) for cve in ages] + [("CVE-NO-DATE", added)]
+
+        groups, unknown = lookback.age_groups(entries, nvd)
+
+        self.assertEqual({
+            "up to 7 days": {"CVE-0", "CVE-7", "CVE-BEFORE"},
+            "8 to 30 days": {"CVE-8", "CVE-30"},
+            "31 days to 1 year": {"CVE-31", "CVE-365"},
+            "1 to 3 years": {"CVE-366", "CVE-1095"},
+            "over 3 years": {"CVE-1096"},
+        }, groups)
+        self.assertEqual(1, unknown)
+
+    def test_the_age_table_gives_each_age_its_own_catch_rate(self):
+        added = date(2024, 6, 1)
+        ages = {"CVE-A": 3, "CVE-B": 5, "CVE-C": 2000}
+        nvd = {cve: {"published": (added - timedelta(days=age)).isoformat()}
+               for cve, age in ages.items()}
+        entries = [(cve, added) for cve in ages] + [("CVE-NO-DATE", added)]
+        result = {"scores": {"CVE-A": 0.5, "CVE-B": 0.02}}
+
+        lines = lookback.age_table(result, nvd, entries)
+
+        # 0.02 is caught at 0.01 but not at 0.1, so the two columns differ.
+        self.assertIn("| up to 7 days | 2 | 66.7% | 2 | 100.0% | 50.0% |", lines)
+        self.assertIn("| over 3 years | 1 | 33.3% | 0 | - | - |", lines)
+        self.assertIn("Entries with no publication date, left out: 1.", lines)
+
     def test_the_chance_line_catches_as_much_as_it_flags(self):
         figure, axis = lookback.plt.subplots()
         lookback.draw_chance_line(axis)
@@ -207,8 +242,9 @@ class LookbackTest(unittest.TestCase):
             written = sorted(p.name for p in out.iterdir())
             results = (out / "results.md").read_text(encoding="utf-8")
 
-        self.assertEqual(["coverage.png", "lead_times.png", "models.png", "results.md",
-                          "severity.png"], written)
+        self.assertEqual(["age.png", "coverage.png", "lead_times.png", "models.png",
+                          "results.md", "severity.png"], written)
+        self.assertIn("Age of the CVE on the day it was added", results)
         self.assertEqual(3, chance.call_count, "each of the three curve charts has the line")
         self.assertIn("By EPSS model version", results)
         self.assertIn("| v2 |", results)

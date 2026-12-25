@@ -87,7 +87,9 @@ The curve in the plot covers only entries that had a score.
 `out/severity.png` compares CVSS and ransomware groups for the first lead time.
 `out/lead_times.png` compares lead times on the entries that had a score at all
 of them. `out/models.png` and a table in `out/results.md` give the numbers for each
-EPSS model version, read from the header of each daily file.
+EPSS model version, read from the header of each daily file. `out/age.png` and a
+table in `out/results.md` show how old each CVE was on the day it was added to
+KEV, and how often EPSS caught each age group.
 
 Tests: `python -m unittest`
 
