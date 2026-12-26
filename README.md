@@ -110,7 +110,8 @@ The curve in the plot covers only entries that had a score.
 of them. `out/models.png` and a table in `out/results.md` give the numbers for each
 EPSS model version, read from the header of each daily file. `out/age.png` and a
 table in `out/results.md` show how old each CVE was on the day it was added to
-KEV, and how often EPSS caught each age group.
+KEV, and how often EPSS caught each age group. `out/age_share.png` is the age
+chart alone, without EPSS, for use in another README or a post.
 
 Tests: `python -m unittest`
 
