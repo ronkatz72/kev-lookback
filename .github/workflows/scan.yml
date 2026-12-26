@@ -1,0 +1,106 @@
+name: Scan
+
+# Scans this project with Semgrep (code) and Trivy (dependencies), ranks the findings with
+# the fix-first GitHub Action and today's CISA KEV and EPSS data, and uploads fix-first's
+# SARIF to GitHub code scanning. On a pull request, the start of the report is also posted
+# as one comment that is updated on every run.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned by our own SHA-256 or image digest, as in fix-first's demo repository.
+  TRIVY_VERSION: 0.76.2
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+  SEMGREP_IMAGE: semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
+
+jobs:
+  scan:
+    name: Scan, rank and upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write   # the fix-first comment on a pull request
+      security-events: write # upload SARIF to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Semgrep (SAST): unsafe patterns in the code.
+      - name: Semgrep
+        run: |
+          mkdir -p "$RUNNER_TEMP/sarif"
+          docker run --rm \
+            --volume "$PWD:/src:ro" \
+            --volume "$RUNNER_TEMP/sarif:/out" \
+            --workdir /src \
+            "$SEMGREP_IMAGE" \
+            semgrep scan --config p/python --metrics off --sarif --output /out/semgrep.sarif .
+
+      # Trivy (SCA) reads only exact versions (==) from requirements.txt, and this file has
+      # a range (matplotlib>=3.8), so Trivy would report nothing. The step installs the
+      # requirements and replaces requirements.txt, in this job's checkout only, with what
+      # was installed: every package at its exact version, the dependencies of matplotlib
+      # included. Line numbers in the findings refer to that list.
+      - name: Pin the dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --disable-pip-version-check -r requirements.txt
+          "$RUNNER_TEMP/venv/bin/pip" freeze --exclude-editable > "$RUNNER_TEMP/requirements.pinned"
+          mv "$RUNNER_TEMP/requirements.pinned" requirements.txt
+          cat requirements.txt
+
+      - name: Trivy
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --max-time 120 --output "$RUNNER_TEMP/trivy.tar.gz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "$TRIVY_SHA256  $RUNNER_TEMP/trivy.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" fs --scanners vuln --skip-version-check \
+            --format sarif --output "$RUNNER_TEMP/sarif/trivy.sarif" .
+
+      # fix-first, from its v0.8.0 release, pinned by commit SHA: a tag can be moved. The
+      # action downloads the release jar, verifies that fix-first's release workflow built
+      # it from main, and fetches today's KEV and EPSS data. It writes the start of the
+      # report to this run's page and, with comment, to the pull request.
+      - name: Rank with fix-first
+        uses: ronkatz72/fix-first@0579ac0186ef0694e34fa571a4053f926e14b152 # v0.8.0
+        with:
+          comment: "true"
+          output: ${{ runner.temp }}/sarif/fix-first.sarif
+          sarif: |
+            ${{ runner.temp }}/sarif/semgrep.sarif
+            ${{ runner.temp }}/sarif/trivy.sarif
+
+      - name: Upload to code scanning
+        if: ${{ !cancelled() }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ runner.temp }}/sarif/fix-first.sarif
+          category: fix-first
+
+      - name: Keep the SARIF files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sarif
+          path: ${{ runner.temp }}/sarif/
+          retention-days: 14
+          if-no-files-found: warn
