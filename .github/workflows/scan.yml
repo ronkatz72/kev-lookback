@@ -96,15 +96,25 @@ jobs:
             exit 1
           fi
 
-      # fix-first, from its v0.8.0 release, pinned by commit SHA: a tag can be moved. The
+      # fix-first does not read the clock, so the date of the scan is given to it. The report
+      # then says when it was made, which run made it and which commit was scanned. The run id
+      # comes from the action itself; in a pull request the commit is the last one of the
+      # branch, not the temporary merge commit that github.sha is there.
+      - name: Scan date
+        id: when
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      # fix-first, from its v0.9.0 release, pinned by commit SHA: a tag can be moved. The
       # action downloads the release jar, verifies that fix-first's release workflow built
       # it from main, and fetches today's KEV and EPSS data. It writes the start of the
       # report to this run's page and, with comment, to the pull request.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@0579ac0186ef0694e34fa571a4053f926e14b152 # v0.8.0
+        uses: ronkatz72/fix-first@c0407a8991766d14753e36e8d767409c5d7e9c34 # v0.9.0
         with:
           comment: "true"
           output: ${{ runner.temp }}/sarif/fix-first.sarif
+          run-date: ${{ steps.when.outputs.day }}
+          commit-sha: ${{ github.event.pull_request.head.sha || github.sha }}
           sarif: |
             ${{ runner.temp }}/sarif/semgrep.sarif
             ${{ runner.temp }}/sarif/trivy.sarif
