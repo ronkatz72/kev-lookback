@@ -25,6 +25,8 @@ env:
   TRIVY_VERSION: 0.76.2
   TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
   SEMGREP_IMAGE: semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
+  OSV_SCANNER_VERSION: 2.8.1
+  OSV_SCANNER_SHA256: 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
 
 jobs:
   scan:
@@ -76,6 +78,24 @@ jobs:
           "$RUNNER_TEMP/trivy" fs --scanners vuln --skip-version-check \
             --format sarif --output "$RUNNER_TEMP/sarif/trivy.sarif" .
 
+      # osv-scanner (SCA): a second scanner for the dependencies, from the OSV database. It
+      # exits with 1 when it finds vulnerabilities, which is not a failure here; any other
+      # code, or an empty file, is.
+      - name: osv-scanner
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --max-time 120 --output "$RUNNER_TEMP/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "$OSV_SCANNER_SHA256  $RUNNER_TEMP/osv-scanner" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+          status=0
+          "$RUNNER_TEMP/osv-scanner" scan --format sarif . > "$RUNNER_TEMP/sarif/osv-scanner.sarif" || status=$?
+          if [[ "$status" -gt 1 || ! -s "$RUNNER_TEMP/sarif/osv-scanner.sarif" ]]; then
+            echo "::error::osv-scanner exited with $status or wrote no SARIF."
+            exit 1
+          fi
+
       # fix-first, from its v0.8.0 release, pinned by commit SHA: a tag can be moved. The
       # action downloads the release jar, verifies that fix-first's release workflow built
       # it from main, and fetches today's KEV and EPSS data. It writes the start of the
@@ -88,6 +108,7 @@ jobs:
           sarif: |
             ${{ runner.temp }}/sarif/semgrep.sarif
             ${{ runner.temp }}/sarif/trivy.sarif
+            ${{ runner.temp }}/sarif/osv-scanner.sarif
 
       - name: Upload to code scanning
         if: ${{ !cancelled() }}
