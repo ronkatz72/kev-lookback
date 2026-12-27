@@ -104,12 +104,12 @@ jobs:
         id: when
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
-      # fix-first, from its v0.9.0 release, pinned by commit SHA: a tag can be moved. The
+      # fix-first, from its v0.10.0 release, pinned by commit SHA: a tag can be moved. The
       # action downloads the release jar, verifies that fix-first's release workflow built
       # it from main, and fetches today's KEV and EPSS data. It writes the start of the
       # report to this run's page and, with comment, to the pull request.
       - name: Rank with fix-first
-        uses: ronkatz72/fix-first@c0407a8991766d14753e36e8d767409c5d7e9c34 # v0.9.0
+        uses: ronkatz72/fix-first@b83974af7adb0b2e8817c905433b21aa198d02b9 # v0.10.0
         with:
           comment: "true"
           output: ${{ runner.temp }}/sarif/fix-first.sarif
