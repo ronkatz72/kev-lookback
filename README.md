@@ -10,18 +10,25 @@ have caught with how many of all CVEs it would have flagged.
 **In short.** EPSS ranks far better than chance: at 0.1 it flagged 6% of CVEs and
 caught 31% of the entries that had a score a week before. It did best on old CVEs
 (56% of those older than three years had 0.1 or higher) and worst on recent ones:
-of the 596 entries added within a month of publication, about 2% had 0.1 or
-higher a week before. CVSS >= 7.0 caught more (86%), only by flagging a quarter
-of all CVEs. Watching KEV itself is the advice that holds however you count.
+of the 466 entries added within a week of publication, only 3 had a score a week
+before, because the CVE was usually not yet public, and of the 130 added 8 to 30
+days after publication, 10% of those with a score had 0.1 or higher. CVSS >= 7.0
+caught more (86%), only by flagging a quarter of all CVEs. Watching KEV itself is
+the advice that holds however you count.
+
+A [write-up with the charts](https://www.linkedin.com/pulse/how-much-warning-does-epss-give-before-cve-reaches-kev-ron-katz-xay8e)
+is on LinkedIn.
 
 ## Findings
 
 KEV entries added from June 2022, 1,130 in total, data as of 2026-12-24.
 
 **Watch KEV at least daily.** About 40% of the entries were added within a week
-of publication, and over half within a month. EPSS flagged almost none of them in
-advance: about 2% of the 596 entries added within a month of publication had a
-score of 0.1 or higher a week before. A monthly patch cycle is too slow for them.
+of publication, and over half within a month. EPSS had little to say about them:
+of the 466 entries added within a week of publication, only 3 had a score a week
+before, because the CVE was usually not yet public, and of the 130 added 8 to 30
+days after publication, 10% of those with a score had 0.1 or higher. A monthly
+patch cycle is too slow for them.
 Check new KEV entries against what you run, and handle open matches first.
 
 - **A low EPSS score is not an all-clear.** Of the entries that had a score a
